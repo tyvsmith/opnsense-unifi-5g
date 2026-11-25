@@ -1,0 +1,4 @@
+#!/bin/sh
+
+# Rebuild runtime settings after interfaces and native routing are ready.
+exec /usr/local/sbin/u5g-wan boot

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ -z "${PKG_UPGRADE:-}" ] || exit 0
+
+rm -f /var/lib/php/tmp/opnsense_acl_cache.json
+[ "$(/usr/local/sbin/configctl -w 15 filter reload)" = OK ]

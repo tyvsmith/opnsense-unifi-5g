@@ -1,0 +1,50 @@
+<?php
+
+require __DIR__ . '/../rootfs/usr/local/opnsense/mvc/app/models/OPNsense/U5GWan/ManagedWan.php';
+
+use OPNsense\U5GWan\ManagedWan;
+
+function expect(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$plan = ManagedWan::plan('192.0.2.30', 'opt1', true, true, 'hybrid', [], ['gre0'], ['opt1']);
+expect($plan['device'] === 'gre1' && $plan['interface'] === 'opt2', 'Choose unused native names');
+expect($plan['peer6'] === 'fe80::5efe:c000:21e', 'Derive the modem link-local peer');
+expect($plan['nat4'] === false && $plan['nat6'] === true, 'Reuse automatic IPv4 NAT in Hybrid mode');
+
+$plan = ManagedWan::plan('192.0.2.30', 'opt1', false, true, 'advanced', [], [], ['opt1']);
+expect($plan['nat4'] === true && $plan['nat6'] === false, 'Manual mode needs IPv4 SNAT if opted in');
+
+foreach ([
+    ['192.0.2.30', 'opt1', true, false, 'hybrid', [['remote-addr' => '192.0.2.30']], 'Existing GRE'],
+    ['192.0.2.30', 'opt1', true, true, 'automatic', [], 'Hybrid'],
+    ['192.0.2.30', 'opt1', false, true, 'disabled', [], 'disabled'],
+    ['127.0.0.1', 'opt1', false, false, 'hybrid', [], 'modem'],
+] as [$modem, $parent, $ipv6, $nat, $mode, $gre, $message]) {
+    try {
+        ManagedWan::plan($modem, $parent, $ipv6, $nat, $mode, $gre, [], ['opt1']);
+        throw new RuntimeException("Expected rejection: $message");
+    } catch (InvalidArgumentException $e) {
+        expect(str_contains($e->getMessage(), $message), $e->getMessage());
+    }
+}
+$occupied = static fn (string $address): bool => $address === '8.8.8.8';
+expect(ManagedWan::monitor(4, 'auto', ['1.1.1.1'], $occupied) === '9.9.9.9', 'Skip DNS and active host routes');
+expect(ManagedWan::monitor(4, '8.8.4.4', [], $occupied) === '8.8.4.4', 'Use the requested monitor');
+foreach ([
+    [6, '2001:4860:4860:0:0:0:0:8888', ['2001:4860:4860::8888']],
+    [4, '8.8.8.8', []],
+    [6, 'fe80::1', []],
+    [6, '8.8.8.8', []],
+] as [$family, $target, $reserved]) {
+    try {
+        ManagedWan::monitor($family, $target, $reserved, $occupied);
+        throw new RuntimeException("Accepted invalid or reserved monitor: $target");
+    } catch (InvalidArgumentException) {
+    }
+}
+echo "Managed WAN plan checks passed\n";

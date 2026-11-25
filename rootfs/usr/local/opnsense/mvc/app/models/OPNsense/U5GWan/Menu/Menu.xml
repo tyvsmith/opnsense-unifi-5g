@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <U5GWan VisibleName="UniFi 5G Max WAN" url="/ui/u5gwan/" order="90"/>
+    </Services>
+</menu>

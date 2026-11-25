@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+if [ -f /usr/local/etc/rc.d/u5g_backup ]; then
+    echo 'Remove os-u5g-backup before installing os-u5g-wan.' >&2
+    exit 1
+fi
+
+legacy_pidfile=/var/run/u5g-backup/supervisor.pid
+if [ -r "$legacy_pidfile" ]; then
+    legacy_pid=$(cat "$legacy_pidfile") || exit 0
+    case "$legacy_pid" in
+        ''|0|*[!0-9]*) exit 0 ;;
+    esac
+    case "$(ps -p "$legacy_pid" -o args= 2>/dev/null)" in
+        *'/usr/local/libexec/u5g-backup/dhcpcd'*)
+            echo 'Remove the previous package before installing this version so its lease service stops cleanly.' >&2
+            exit 1
+            ;;
+    esac
+fi

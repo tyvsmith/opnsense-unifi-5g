@@ -1,0 +1,324 @@
+#!/usr/local/bin/php
+<?php
+
+namespace OPNsense\U5GWan;
+
+use InvalidArgumentException;
+use OPNsense\Core\Config;
+use RuntimeException;
+use Throwable;
+
+require_once 'config.inc';
+require_once 'auth.inc';
+require_once 'util.inc';
+require_once 'filter.inc';
+require_once 'system.inc';
+require_once 'interfaces.inc';
+
+const RUNTIME = '/usr/local/etc/u5g-wan.json';
+const LEASE_ADDRESS = '/var/run/u5g-wan/address';
+const SERVICE = '/usr/sbin/service u5g_wan';
+
+function running(): bool
+{
+    exec(SERVICE . ' status', $output, $code);
+    return $code === 0;
+}
+
+function run(string $command): void
+{
+    exec($command, $output, $code);
+    if ($code !== 0) {
+        throw new RuntimeException("$command failed ($code): " . implode(' ', $output));
+    }
+}
+
+function render(array $attachment): void
+{
+    $temp = tempnam(dirname(RUNTIME), '.u5g-wan.');
+    if ($temp === false) {
+        throw new RuntimeException('Could not stage runtime settings');
+    }
+    try {
+        $data = json_encode($attachment, JSON_THROW_ON_ERROR) . PHP_EOL;
+        if (file_put_contents($temp, $data) !== strlen($data) || !rename($temp, RUNTIME)) {
+            throw new RuntimeException('Could not publish runtime settings');
+        }
+    } finally {
+        if (is_file($temp)) {
+            unlink($temp);
+        }
+    }
+}
+
+function saveSettings(bool $enabled, ?string $gateway = null, ?string $alias = null): void
+{
+    $config = Config::getInstance()->lock();
+    try {
+        $settings = new Settings();
+        $settings->enabled = $enabled ? '1' : '0';
+        if ($enabled) {
+            if ((string) $settings->managedGre !== '' &&
+                ($settings->gatewayName() !== $gateway || $settings->aliasName() !== $alias)) {
+                throw new InvalidArgumentException('Choose the IPv6 gateway and alias created for the managed WAN.');
+            }
+            $settings->gateway = $gateway;
+            $settings->alias = $alias;
+            $settings->attachment();
+        }
+        $settings->serializeToConfig();
+        $config->save();
+    } finally {
+        $config->unlock();
+    }
+}
+
+function reconcile(array $current, array $desired, bool $restart = false, bool $boot = false): void
+{
+    if ($current && (!$desired || $restart || $current !== $desired)) {
+        // Keep the attachment readable for withdrawal, while rejecting bound callbacks.
+        render(array_replace($current, ['enabled' => false]));
+        if (running()) {
+            run(SERVICE . ' stop');
+        }
+        putenv('reason=STOP6');
+        putenv('interface=' . $current['device']);
+        run('/usr/local/libexec/u5g-wan/lease-event');
+    }
+
+    if ($desired) {
+        render($desired);
+    } elseif (is_file(RUNTIME)) {
+        unlink(RUNTIME);
+    }
+    if (!$boot) {
+        reloadFilter();
+    }
+    if ($desired && !running()) {
+        run(SERVICE . ' start');
+    }
+}
+
+function provision(
+    string $modem, bool $ipv6, bool $nat, string $monitor4, string $monitor6, string $name4, string $name6
+): void {
+    ManagedWan::validateModem($modem);
+    exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
+    $route = implode("\n", $lines);
+    if ($code !== 0 || preg_match('/flags:.*GATEWAY/', $route) ||
+        !preg_match('/^\s*interface:\s+(\S+)/m', $route, $match)) {
+        throw new InvalidArgumentException('The modem must be directly reachable on an assigned OPNsense interface.');
+    }
+
+    $config = Config::getInstance()->lock();
+    try {
+        $parent = convert_real_interface_to_friendly_interface_name($match[1]);
+        $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
+        ManagedWan::stage(
+            $modem, $parent ?? '', $ipv6, $nat, $devices, $monitor4, $monitor6, __NAMESPACE__ . '\\hasHostRoute',
+            $name4, $name6
+        );
+        $config->save();
+    } finally {
+        $config->unlock();
+    }
+    // The native objects are saved together. If applying fails, the same interface can be retried.
+    applyManagedWan();
+    reloadFilter();
+}
+
+function hasHostRoute(string $address): bool
+{
+    $family = str_contains($address, ':') ? '-inet6' : '-inet';
+    exec("/sbin/route -n get $family " . escapeshellarg($address) . ' 2>/dev/null', $lines, $code);
+    return $code === 0 && preg_match('/^\s*flags:.*\bHOST\b/m', implode("\n", $lines));
+}
+
+function applyManagedWan(): void
+{
+    // The native interface helpers consume the legacy array from config.inc.
+    $GLOBALS['config'] = parse_config();
+    $device = ManagedWan::device();
+    if (!preg_match('/^gre[0-9]+$/D', $device)) {
+        throw new RuntimeException('Managed GRE is missing. Check the saved interface configuration.');
+    }
+    $interface = ManagedWan::enabledAssignment($device);
+    if ($interface === null) {
+        throw new RuntimeException('The managed GRE must have an enabled interface assignment.');
+    }
+    $tunnel = ManagedWan::tunnel();
+    $parent = $tunnel['ipaddr'] ?: get_interface_ip($tunnel['if']);
+    if (!is_ipaddrv4($parent) || !is_ipaddrv4($tunnel['remote-addr'])) {
+        throw new RuntimeException('The GRE parent or peer has no usable IPv4 address.');
+    }
+    if (!managedTunnelIsConfigured($device, $parent, $tunnel)) {
+        interfaces_gre_configure($device);
+        interface_configure(false, $interface);
+        if (!managedTunnelIsConfigured($device, $parent, $tunnel)) {
+            throw new RuntimeException('The GRE device did not acquire the configured tunnel endpoints.');
+        }
+    }
+}
+
+function managedTunnelIsConfigured(string $device, string $parent, array $tunnel): bool
+{
+    $details = legacy_interfaces_details($device)[$device] ?? [];
+    $outer = $details['tunnel'] ?? [];
+    if (($outer['src_addr'] ?? '') !== $parent || ($outer['dest_addr'] ?? '') !== $tunnel['remote-addr']) {
+        return false;
+    }
+    foreach ($details['ipv4'] ?? [] as $address) {
+        if ($address['ipaddr'] === $tunnel['tunnel-local-addr'] &&
+            ($address['endpoint'] ?? '') === $tunnel['tunnel-remote-addr'] &&
+            (int) $address['subnetbits'] === (int) $tunnel['tunnel-remote-net']) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function reloadFilter(): void
+{
+    exec('/usr/local/sbin/configctl -w 15 filter reload', $response, $code);
+    if ($code !== 0 || trim(implode("\n", $response)) !== 'OK') {
+        throw new RuntimeException('Failed to reload the OPNsense filter');
+    }
+}
+
+function main(array $args): int
+{
+    [$action, $gateway, $alias] = array_pad($args, 3, null);
+    if ($action === 'status' && count($args) === 1) {
+        echo (string) (new Settings())->enabled === '1' ? "Enabled\n" : "Disabled\n";
+        return running() ? 0 : 1;
+    }
+    $create = $action === 'create';
+    if ($create && (!in_array(count($args), [4, 6, 8], true) || !in_array($alias, ['0', '1'], true) ||
+        !in_array($args[3], ['0', '1'], true))) {
+        throw new InvalidArgumentException('Usage: u5g-wan create MODEM_LAN_IP IPV6 OUTBOUND_NAT [IPV4_MONITOR IPV6_MONITOR [IPV4_GATEWAY_NAME IPV6_GATEWAY_NAME]]');
+    }
+    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'migrate', 'remove', 'apply-managed', 'rebind-managed', 'forget-managed', 'check-attachment'], true) ||
+        ($action === 'enable' ? count($args) !== 3 : count($args) !== 1))) {
+        throw new InvalidArgumentException('Usage: u5g-wan activate | enable GATEWAY EXTERNAL_ALIAS | disable | status');
+    }
+
+    // Release this lock on exec so a daemon cannot hold it after activation.
+    $lock = fopen('/var/run/u5g-wan-config.lock', 'ce');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('Could not lock the plugin configuration');
+    }
+    try {
+        if ($create) {
+            provision(
+                $gateway, $alias === '1', $args[3] === '1', $args[4] ?? 'auto', $args[5] ?? 'auto',
+                $args[6] ?? 'auto', $args[7] ?? 'auto'
+            );
+            echo "OK\n";
+            return 0;
+        }
+        if ($action === 'apply-managed') {
+            applyManagedWan();
+        }
+        $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
+        if ($action === 'forget-managed') {
+            $config = Config::getInstance()->lock();
+            try {
+                $settings = new Settings();
+                if ($current || running()) {
+                    throw new InvalidArgumentException('Disable the lease service before clearing the saved setup.');
+                }
+                $settings->clearRetired();
+                $settings->serializeToConfig();
+                $config->save();
+            } finally {
+                $config->unlock();
+            }
+            echo "OK\n";
+            return 0;
+        }
+        if ($action === 'enable') {
+            saveSettings(true, $gateway, $alias);
+        } elseif ($action === 'disable') {
+            saveSettings(false);
+        }
+
+        if ($action === 'migrate') {
+            Migration::copyLeaseState();
+            $config = Config::getInstance()->lock();
+            try {
+                $changed = Migration::import($config->object());
+                $settings = new Settings();
+                if ($settings->rememberManagedReferences()) {
+                    $settings->serializeToConfig();
+                    $changed = true;
+                }
+                if ($changed) {
+                    $config->save();
+                }
+            } finally {
+                $config->unlock();
+            }
+            return 0;
+        }
+        if ($action === 'activate') {
+            run('/usr/sbin/service configd restart');
+        }
+
+        $settings = new Settings();
+        $desired = [];
+        if ($action !== 'remove' && (string) $settings->enabled === '1') {
+            try {
+                $desired = $settings->attachment();
+            } catch (InvalidArgumentException $error) {
+                reconcile($current, [], boot: $action === 'boot');
+                throw $error;
+            }
+        }
+        $managed = $desired && ManagedWan::device() === $desired['device'];
+        if (($action === 'rebind-managed' && !$managed) || ($action === 'check-attachment' && !$desired)) {
+            return 0;
+        }
+        if ($action === 'check-attachment' && $current === $desired && running()) {
+            $details = legacy_interfaces_details($desired['device'])[$desired['device']] ?? [];
+            [$local] = interfaces_scoped_address6($desired['interface']);
+            $lease = is_file(LEASE_ADDRESS) ? trim((string) file_get_contents(LEASE_ADDRESS)) : '';
+            if ($details && is_string($local) && is_linklocal($local) &&
+                !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true) &&
+                ($lease === '' || in_array($lease, array_column($details['ipv6'] ?? [], 'ipaddr'), true))) {
+                return 0;
+            }
+        }
+        if ($managed || $action === 'check-attachment') {
+            // Core GRE configuration disables IPv6 when the inner endpoints are IPv4.
+            run('/sbin/ifconfig ' . $desired['device'] . ' inet6 -ifdisabled auto_linklocal');
+        }
+        if ($current || $desired) {
+            reconcile(
+                $current,
+                $desired,
+                restart: in_array($action, ['activate', 'rebind-managed', 'apply-managed', 'check-attachment'], true),
+                boot: $action === 'remove' || ($action === 'boot' && !$managed)
+            );
+        } elseif ($action === 'apply-managed') {
+            reloadFilter();
+        }
+        if ($action === 'apply-managed') {
+            echo "OK\n";
+        }
+        return 0;
+    } finally {
+        fclose($lock);
+    }
+}
+
+try {
+    exit(main(array_slice($argv, 1)));
+} catch (Throwable $error) {
+    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'forget-managed'], true)) {
+        // The API needs actionable validation errors from configd's stdout.
+        echo json_encode(['error' => $error->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
+    } else {
+        fwrite(STDERR, $error->getMessage() . PHP_EOL);
+    }
+    exit(1);
+}

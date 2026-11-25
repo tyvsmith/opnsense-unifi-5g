@@ -1,0 +1,25 @@
+<model>
+    <mount>//OPNsense/U5GWan</mount>
+    <version>1.0.0</version>
+    <items>
+        <managedGre type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedGre>
+        <managedGateway type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedGateway>
+        <managedAlias type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedAlias>
+        <enabled type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </enabled>
+        <gateway type="TextField">
+            <Mask>/^[A-Za-z][A-Za-z0-9_-]*$/D</Mask>
+        </gateway>
+        <alias type="TextField">
+            <Mask>/^[A-Za-z][A-Za-z0-9_]*$/D</Mask>
+        </alias>
+    </items>
+</model>

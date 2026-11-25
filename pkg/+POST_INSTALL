@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+rm -f /var/lib/php/tmp/opnsense_acl_cache.json
+/usr/local/sbin/u5g-wan migrate
+echo 'Run u5g-wan activate after the package transaction.'

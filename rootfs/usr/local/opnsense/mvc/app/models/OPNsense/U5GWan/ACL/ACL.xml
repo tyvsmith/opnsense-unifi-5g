@@ -1,0 +1,9 @@
+<acl>
+    <page-services-u5gwan>
+        <name>Services: UniFi 5G Max WAN</name>
+        <patterns>
+            <pattern>ui/u5gwan/*</pattern>
+            <pattern>api/u5gwan/*</pattern>
+        </patterns>
+    </page-services-u5gwan>
+</acl>
