@@ -31,30 +31,52 @@ class ServiceController extends ApiControllerBase
 
     public function createAction(): array
     {
+        return $this->provision(false);
+    }
+
+    public function previewAction(): array
+    {
+        return $this->provision(true);
+    }
+
+    private function provision(bool $preview): array
+    {
         if (!$this->request->isPost()) {
             return ['status' => 'failed'];
         }
         $modem = (string) $this->request->getPost('modem');
         $ipv6 = (string) $this->request->getPost('ipv6');
         $nat = (string) $this->request->getPost('nat');
+        $activate = (string) $this->request->getPost('activate');
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
-            !in_array($ipv6, ['0', '1'], true) || !in_array($nat, ['0', '1'], true)) {
+            array_diff([$ipv6, $nat, $activate], ['0', '1'])) {
             return ['status' => 'failed'];
         }
         $monitor4 = trim((string) $this->request->getPost('monitor4')) ?: 'auto';
-        $monitor6 = trim((string) $this->request->getPost('monitor6')) ?: 'auto';
+        $monitor6 = $ipv6 === '1' ? (trim((string) $this->request->getPost('monitor6')) ?: 'auto') : 'auto';
         if (($monitor4 !== 'auto' && !filter_var($monitor4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) ||
             ($monitor6 !== 'auto' && !filter_var($monitor6, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6))) {
             return ['status' => 'failed', 'message' => gettext('Enter a monitor address for the correct IP family.')];
         }
         $name4 = trim((string) $this->request->getPost('name4')) ?: 'auto';
-        $name6 = trim((string) $this->request->getPost('name6')) ?: 'auto';
+        $name6 = $ipv6 === '1' ? (trim((string) $this->request->getPost('name6')) ?: 'auto') : 'auto';
         foreach ([$name4, $name6] as $name) {
             if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
                 return ['status' => 'failed', 'message' => gettext('Use valid OPNsense gateway names.')];
             }
         }
-        return $this->applyManaged("u5gwan create $modem $ipv6 $nat $monitor4 $monitor6 $name4 $name6");
+        $arguments = "$modem $ipv6 $nat $activate $monitor4 $monitor6 $name4 $name6";
+        if ($preview) {
+            $output = (new Backend())->configdRun("u5gwan preview $arguments");
+            $plan = json_decode($output, true);
+            return ($plan['status'] ?? null) === 'ok' ? $plan :
+                ['status' => 'failed', 'message' => $plan['error'] ?? ''];
+        }
+        $fingerprint = (string) $this->request->getPost('fingerprint');
+        if (!preg_match('/^[a-f0-9]{64}$/D', $fingerprint)) {
+            return ['status' => 'failed', 'message' => gettext('Preview the 5G WAN before applying.')];
+        }
+        return $this->applyManaged("u5gwan create $arguments $fingerprint");
     }
 
     public function repairAction(): array

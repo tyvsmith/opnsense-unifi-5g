@@ -91,12 +91,39 @@ class ManagedWan
         );
     }
 
-    public static function stage(
-        string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
-        string $monitor4 = 'auto', string $monitor6 = 'auto', ?callable $hasHostRoute = null,
-        string $name4 = 'auto', string $name6 = 'auto'
-    ): string
-    {
+    public static function gatewayPlan(
+        string $interface, string $peer6, bool $ipv6, bool $activate, array $overrides,
+        array $existing, array $reserved, callable $hasHostRoute
+    ): array {
+        $peers = ['inet' => self::PEER];
+        if ($ipv6) {
+            $peers['inet6'] = $peer6;
+        }
+        $result = [];
+        foreach ($peers as $family => $peer) {
+            $version = $family === 'inet' ? 4 : 6;
+            [$name, $monitor] = $overrides[$family];
+            $name = $name === 'auto' ? strtoupper("U5G_{$interface}_V$version") : $name;
+            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
+                throw new InvalidArgumentException('Use valid OPNsense gateway names.');
+            }
+            if (isset($existing[$name]) || isset($result[$name])) {
+                throw new InvalidArgumentException("Gateway $name already exists. Choose a distinct name.");
+            }
+            $result[$name] = [
+                'family' => $family,
+                'peer' => $peer,
+                'monitor' => self::monitor($version, $monitor, $reserved, $hasHostRoute),
+                'enabled' => $activate,
+            ];
+        }
+        return $result;
+    }
+
+    public static function proposal(
+        string $modem, string $parent, bool $ipv6, bool $nat, bool $activate, array $devices,
+        array $overrides, callable $hasHostRoute
+    ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
         if ((string) $settings->managedGre !== '' || (string) $settings->enabled === '1') {
@@ -113,32 +140,20 @@ class ManagedWan
             $modem, $parent, $ipv6, $nat, $mode,
             $tunnels, $devices, array_keys((array) $config->interfaces)
         );
-        $device = $plan['device'];
-        $interface = $plan['interface'];
-        $gateway4 = $name4 === 'auto' ? strtoupper("U5G_{$interface}_V4") : $name4;
-        $gateway6 = $name6 === 'auto' ? strtoupper("U5G_{$interface}_V6") : $name6;
-        if ($ipv6 && $gateway4 === $gateway6) {
-            throw new InvalidArgumentException('Choose distinct IPv4 and IPv6 gateway names.');
+        $parentAddress = get_interface_ip($parent);
+        if (!filter_var($parentAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.');
         }
-        $aliasName = strtoupper("U5G_{$interface}_LEASE");
-
-        $tunnel = $gre->gre->Add();
-        $tunnel->setNodes([
-            'local-addr' => $parent,
-            'remote-addr' => $modem,
-            'tunnel-local-addr' => self::LOCAL,
-            'tunnel-remote-addr' => self::PEER,
-            'tunnel-remote-net' => '31',
-            'greif' => $device,
-            'descr' => self::DESCRIPTION,
-        ]);
-        $gre->serializeToConfig();
-
-        self::stageAssignment($config->interfaces, $interface, $device);
-
-        $gateways = new Gateways();
-        $existing = $gateways->gatewaysIndexedByName(true, false, true);
-        $hasHostRoute ??= static fn (string $address): bool => false;
+        $interface = $plan['interface'];
+        $aliasName = $ipv6 ? strtoupper("U5G_{$interface}_LEASE") : '';
+        if ($ipv6) {
+            foreach ((new Alias())->aliases->alias->iterateItems() as $alias) {
+                if ((string) $alias->name === $aliasName) {
+                    throw new InvalidArgumentException("Firewall alias $aliasName already exists.");
+                }
+            }
+        }
+        $existing = (new Gateways())->gatewaysIndexedByName(true, true, true);
         $reserved = array_column($existing, 'monitor');
         foreach ($config->system->dnsserver as $server) {
             $reserved[] = (string) $server;
@@ -152,45 +167,68 @@ class ManagedWan
         if (preg_match_all('/^\s*nameserver\s+(\S+)/m', @file_get_contents('/etc/resolv.conf') ?: '', $matches)) {
             $reserved = array_merge($reserved, $matches[1]);
         }
-        $monitors = ['inet' => self::monitor(4, $monitor4, $reserved, $hasHostRoute)];
-        if ($ipv6) {
-            $monitors['inet6'] = self::monitor(6, $monitor6, $reserved, $hasHostRoute);
-        }
+        return $plan + [
+            'modem' => $modem,
+            'parent' => $parent,
+            'parentAddress' => $parentAddress,
+            'local4' => self::LOCAL . '/31',
+            'ipv6' => $ipv6,
+            'activate' => $activate,
+            'natMode' => $mode,
+            'alias' => $aliasName,
+            'gateways' => self::gatewayPlan(
+                $interface, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
+            ),
+        ];
+    }
 
-        foreach ([$gateway4 => ['inet', self::PEER], $gateway6 => ['inet6', $plan['peer6']]] as $name => [$family, $peer]) {
-            if ($family === 'inet6' && !$ipv6) {
-                continue;
-            }
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
-                throw new InvalidArgumentException('Gateway names must start with a letter and contain at most 32 letters, digits, underscores or hyphens.');
-            }
-            if (isset($existing[$name])) {
-                throw new InvalidArgumentException("Gateway $name already exists.");
-            }
+    public static function stage(array $plan): void
+    {
+        $config = Config::getInstance()->object();
+        $settings = new Settings();
+        $interface = $plan['interface'];
+        $aliasName = $plan['alias'];
+
+        $gre = new Gre();
+        $tunnel = $gre->gre->Add();
+        $tunnel->setNodes([
+            'local-addr' => $plan['parent'],
+            'remote-addr' => $plan['modem'],
+            'tunnel-local-addr' => self::LOCAL,
+            'tunnel-remote-addr' => self::PEER,
+            'tunnel-remote-net' => '31',
+            'greif' => $plan['device'],
+            'descr' => self::DESCRIPTION,
+        ]);
+        $gre->serializeToConfig();
+        self::stageAssignment($config->interfaces, $interface, $plan['device'], array_key_first($plan['gateways']));
+
+        $gateways = new Gateways();
+        $gateway6 = '';
+        foreach ($plan['gateways'] as $name => $gateway) {
+            $family = $gateway['family'];
             $item = $gateways->gateway_item->Add();
             $item->setNodes([
                 'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-                'ipprotocol' => $family, 'gateway' => $peer, 'fargw' => '1', 'priority' => '255',
-                'defaultgw' => '0', 'disabled' => '1', 'monitor' => $monitors[$family], 'monitor_disable' => '0',
+                'ipprotocol' => $family, 'gateway' => $gateway['peer'], 'fargw' => '1', 'priority' => '255',
+                'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
+                'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
             ]);
             if ($family === 'inet6') {
+                $gateway6 = $name;
                 $settings->managedGateway = (string) $item->getAttribute('uuid');
             }
         }
         $gateways->serializeToConfig();
 
-        if ($ipv6) {
+        if ($plan['ipv6']) {
             $aliases = new Alias();
-            foreach ($aliases->aliases->alias->iterateItems() as $alias) {
-                if ((string) $alias->name === $aliasName) {
-                    throw new InvalidArgumentException("Firewall alias $aliasName already exists.");
-                }
-            }
             $alias = $aliases->aliases->alias->Add();
             $alias->setNodes([
                 'name' => $aliasName, 'type' => 'external', 'enabled' => '1', 'description' => self::DESCRIPTION,
             ]);
             $aliases->serializeToConfig();
+            $settings->enabled = $plan['activate'] ? '1' : '0';
             $settings->gateway = $gateway6;
             $settings->alias = $aliasName;
             $settings->managedAlias = (string) $alias->getAttribute('uuid');
@@ -212,15 +250,17 @@ class ManagedWan
         }
         $settings->managedGre = (string) $tunnel->getAttribute('uuid');
         $settings->serializeToConfig();
-        return $device;
     }
 
-    private static function stageAssignment(\SimpleXMLElement $interfaces, string $interface, string $device): void
-    {
+    private static function stageAssignment(
+        \SimpleXMLElement $interfaces, string $interface, string $device, string $gateway
+    ): void {
         // A new assignment has no pending edits. Persist its native fields without applying the shared queue.
         $assignment = $interfaces->addChild($interface);
         $assignment->if = $device;
         $assignment->descr = "U5G_$interface";
+        // Native automatic outbound NAT uses the gateway associated with the assignment.
+        $assignment->gateway = $gateway;
         $assignment->enable = '1';
         $assignment->lock = '1';
         $assignment->blockpriv = '1';
