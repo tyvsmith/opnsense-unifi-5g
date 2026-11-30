@@ -3,6 +3,7 @@
 namespace OPNsense\U5GWan;
 
 use InvalidArgumentException;
+use OPNsense\Base\FieldTypes\InterfaceField;
 use OPNsense\Core\Config;
 use OPNsense\Firewall\Alias;
 use OPNsense\Firewall\Filter;
@@ -203,6 +204,8 @@ class ManagedWan
         $gre->serializeToConfig();
         self::stageAssignment($config->interfaces, $interface, $plan['device'], array_key_first($plan['gateways']));
 
+        // The preview loaded gateway options before the new assignment existed.
+        (new InterfaceField())->resetStaticOptions();
         $gateways = new Gateways();
         $gateway6 = '';
         foreach ($plan['gateways'] as $name => $gateway) {
