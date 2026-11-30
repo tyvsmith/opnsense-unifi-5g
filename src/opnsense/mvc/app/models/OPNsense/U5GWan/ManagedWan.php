@@ -244,8 +244,8 @@ class ManagedWan
                 'ipprotocol' => $family, 'gateway' => $gateway['peer'], 'priority' => '255',
                 'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
                 'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
-                // UniFi 5G GRE can drop short echo probes. Use a 4-byte payload on both gateways.
-                'data_length' => '4',
+                // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
+                'data_length' => $family === 'inet' ? '4' : '',
             ]);
             $slot = $family === 'inet6' ? 'managedGateway' : 'managedGateway4';
             $settings->$slot = (string) $item->getAttribute('uuid');
