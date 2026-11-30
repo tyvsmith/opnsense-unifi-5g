@@ -81,6 +81,7 @@ function configureNativeLease(array $attachment, bool $enable): void
     }
 
     $path = "/usr/local/etc/u5g-wan.$device.dhcp6c.conf";
+    $configChanged = false;
     $config = Config::getInstance()->lock();
     try {
         $wan = $config->object()->interfaces->$interface;
@@ -110,6 +111,7 @@ function configureNativeLease(array $attachment, bool $enable): void
                 $wan->adv_dhcp6_config_file_override = '1';
                 $wan->adv_dhcp6_config_file_override_path = $path;
                 $config->save();
+                $configChanged = true;
             }
         } elseif ($owned) {
             if ((string) $wan->ipaddrv6 === 'dhcp6') {
@@ -125,11 +127,22 @@ function configureNativeLease(array $attachment, bool $enable): void
     }
 
     $GLOBALS['config'] = parse_config();
+    $merged = '/var/etc/dhcp6c.conf';
+    $before = is_file($merged) ? file_get_contents($merged) : false;
+    $linkRepaired = false;
     if ($enable) {
+        $details = legacy_interfaces_details($device)[$device] ?? [];
+        [$local] = interfaces_scoped_address6($interface);
         // GRE with IPv4 inner endpoints can come up with IPv6 disabled.
-        run("/sbin/ifconfig $device inet6 -ifdisabled auto_linklocal");
+        $linkRepaired = !is_string($local) || !is_linklocal($local) ||
+            in_array('ifdisabled', $details['nd6']['flags'] ?? [], true);
+        if ($linkRepaired) {
+            run("/sbin/ifconfig $device inet6 -ifdisabled auto_linklocal");
+        }
+        if ($configChanged) {
+            reloadFilter();
+        }
         interface_dhcpv6_prepare($interface, (array) $wan);
-        reloadFilter();
     } else {
         interface_dhcpv6_prepare($interface, $previous, true);
         if (is_file($path)) {
@@ -137,8 +150,12 @@ function configureNativeLease(array $attachment, bool $enable): void
         }
     }
 
-    if (is_file('/var/run/dhcp6c.pid')) {
-        run('/bin/pkill -HUP -F /var/run/dhcp6c.pid');
+    $pidfile = '/var/run/dhcp6c.pid';
+    if (isvalidpid($pidfile)) {
+        // HUP reloads every interface on the shared client.
+        if ($linkRepaired || $before !== file_get_contents($merged)) {
+            killbypid($pidfile, 'HUP', false);
+        }
     } elseif ($enable) {
         interface_dhcpv6_configure($interface, (array) $wan);
     }
@@ -317,6 +334,9 @@ function main(array $args): int
 
         if ($action === 'activate') {
             run('/usr/sbin/service configd restart');
+            if (running()) {
+                run(SERVICE . ' stop');
+            }
         }
 
         $settings = new Settings();

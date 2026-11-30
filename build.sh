@@ -23,7 +23,7 @@ name: os-u5g-wan
 version: "0.5.0"
 origin: net/os-u5g-wan
 comment: UniFi 5G Max WAN
-desc: Managed GRE WAN and scoped IPv6 lease integration for the UniFi 5G Max
+desc: Managed GRE WAN and native IPv6 lease integration for the UniFi 5G Max
 maintainer: local
 www: https://github.com/tyvsmith/opensense-unifi-5g-max
 prefix: /usr/local
