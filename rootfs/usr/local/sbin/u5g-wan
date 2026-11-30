@@ -272,7 +272,7 @@ function reloadFilter(): void
 
 function main(array $args): int
 {
-    [$action, $gateway, $alias] = array_pad($args, 3, null);
+    $action = $args[0] ?? null;
     if ($action === 'status' && count($args) === 1) {
         echo (string) (new Settings())->enabled === '1' ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
@@ -295,9 +295,11 @@ function main(array $args): int
     try {
         $enableGateways = false;
         if ($provision) {
+            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $confirmed] =
+                array_pad($args, 10, null);
             $plan = provision(
-                $gateway, $alias === '1', $args[3] === '1', $args[4] === '1',
-                ['inet' => [$args[7], $args[5]], 'inet6' => [$args[8], $args[6]]], $args[9] ?? null
+                $modem, $ipv6 === '1', $nat === '1', $activate === '1',
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $confirmed
             );
             if ($action === 'preview') {
                 echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;
@@ -327,7 +329,7 @@ function main(array $args): int
             return 0;
         }
         if ($action === 'enable') {
-            saveSettings(true, $gateway, $alias);
+            saveSettings(true, $args[1], $args[2]);
         } elseif ($action === 'disable') {
             saveSettings(false);
         }
