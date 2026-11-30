@@ -1,5 +1,7 @@
 <script>
 $(function () {
+    var confirmedSetup = null;
+
     function options(element, values, selection) {
         var placeholder = element.data('placeholder');
         element.empty().append($('<option>').val('').text(placeholder));
@@ -42,16 +44,73 @@ $(function () {
         });
     }
 
-    $('#u5g-create').on('click', function () {
-        provision($(this), 'create', {
+    function setupInput() {
+        return {
             modem: $('#u5g-modem').val().trim(),
             ipv6: $('#u5g-ipv6').is(':checked') ? '1' : '0',
             nat: $('#u5g-nat').is(':checked') ? '1' : '0',
+            activate: $('#u5g-activate').is(':checked') ? '1' : '0',
             monitor4: $('#u5g-monitor4').val(),
             monitor6: $('#u5g-monitor6').val(),
             name4: $('#u5g-name4').val(),
             name6: $('#u5g-name6').val()
+        };
+    }
+
+    function clearPreview() {
+        confirmedSetup = null;
+        $('#u5g-plan').hide();
+    }
+
+    $('#u5g-create-panel').on('input change', 'input', function () {
+        clearPreview();
+        $('#u5g-advanced-ipv6').toggle($('#u5g-ipv6').is(':checked'));
+    });
+
+    $('#u5g-preview').on('click', function () {
+        var button = $(this).prop('disabled', true);
+        var input = setupInput();
+        var result = $('#u5g-provision-result').empty();
+        clearPreview();
+        ajaxCall('/api/u5gwan/service/preview', input, function (resp) {
+            button.prop('disabled', false);
+            if (JSON.stringify(input) !== JSON.stringify(setupInput())) {
+                return;
+            }
+            if (resp.status !== 'ok') {
+                result.text(resp.message || result.data('failed'));
+                return;
+            }
+            var plan = resp.plan;
+            var summary = $('#u5g-plan');
+            $('#u5g-plan-parent').text(plan.parent + ' (' + plan.parentAddress + ')');
+            $('#u5g-plan-interface').text(plan.device + ' (' + plan.interface + ', ' + plan.local4 + ')');
+            var gatewayRows = $('#u5g-plan-gateways').empty();
+            Object.entries(plan.gateways).forEach(function (entry) {
+                var gateway = entry[1];
+                var row = $('<li>').text(entry[0] + ' · ' + gateway.peer + ' · ' + gateway.monitor);
+                row.appendTo(gatewayRows);
+            });
+            $('#u5g-plan-gateway-state').text(summary.data(plan.activate ? 'active' : 'inactive'));
+            $('#u5g-plan-mode').text(summary.data(plan.natMode) || plan.natMode);
+            $('#u5g-plan-nat4').text(summary.data(plan.nat4 ? 'plugin' :
+                (['automatic', 'hybrid'].includes(plan.natMode) ? 'native' : 'unchanged')));
+            $('#u5g-plan-nat6').text(summary.data(plan.nat6 ? 'plugin' : 'unchanged'));
+            $('.u5g-plan-ipv6').toggle(plan.ipv6);
+            $('#u5g-plan-alias').text(plan.alias);
+            confirmedSetup = Object.assign({}, input, {fingerprint: resp.fingerprint});
+            summary.show();
+        }, function () {
+            button.prop('disabled', false);
+            result.text(result.data('failed'));
         });
+    });
+
+    $('#u5g-create').on('click', function () {
+        if (confirmedSetup) {
+            provision($(this), 'create', confirmedSetup);
+            clearPreview();
+        }
     });
 
     $('#u5g-repair').on('click', function () {
@@ -96,7 +155,12 @@ $(function () {
             <tr>
                 <th><label for="u5g-nat">{{ lang._('Outbound NAT for forwarded traffic') }}</label></th>
                 <td><input id="u5g-nat" type="checkbox">
-                    {{ lang._('Creating extra rules requires Hybrid or Manual outbound NAT.') }}</td>
+                    {{ lang._('OPNsense can generate IPv4 NAT automatically. Plugin-managed IPv6 NAT requires Hybrid or Manual mode.') }}</td>
+            </tr>
+            <tr>
+                <th><label for="u5g-activate">{{ lang._('Enable gateways during setup') }}</label></th>
+                <td><input id="u5g-activate" type="checkbox">
+                    {{ lang._('Starts the IPv6 lease when selected. Enabled gateways can participate in OPNsense route selection.') }}</td>
             </tr>
         </table>
         <details>
@@ -104,14 +168,41 @@ $(function () {
             <p>{{ lang._('Use dedicated targets. OPNsense routes each target through this WAN.') }}</p>
             <label for="u5g-monitor4">{{ lang._('IPv4 monitor address') }}</label>
             <input id="u5g-monitor4" class="form-control" placeholder="{{ lang._('Automatic') }}">
-            <label for="u5g-monitor6">{{ lang._('IPv6 monitor address') }}</label>
-            <input id="u5g-monitor6" class="form-control" placeholder="{{ lang._('Automatic') }}">
             <label for="u5g-name4">{{ lang._('IPv4 gateway name') }}</label>
             <input id="u5g-name4" class="form-control" maxlength="32" placeholder="{{ lang._('Automatic') }}">
-            <label for="u5g-name6">{{ lang._('IPv6 gateway name') }}</label>
-            <input id="u5g-name6" class="form-control" maxlength="32" placeholder="{{ lang._('Automatic') }}">
+            <div id="u5g-advanced-ipv6">
+                <label for="u5g-monitor6">{{ lang._('IPv6 monitor address') }}</label>
+                <input id="u5g-monitor6" class="form-control" placeholder="{{ lang._('Automatic') }}">
+                <label for="u5g-name6">{{ lang._('IPv6 gateway name') }}</label>
+                <input id="u5g-name6" class="form-control" maxlength="32" placeholder="{{ lang._('Automatic') }}">
+            </div>
         </details>
-        <button id="u5g-create" type="button" class="btn btn-primary">{{ lang._('Add 5G WAN') }}</button>
+        <button id="u5g-preview" type="button" class="btn btn-default">{{ lang._('Preview 5G WAN') }}</button>
+        <div id="u5g-plan" style="display: none;"
+             data-active="{{ lang._('Enabled') }}" data-inactive="{{ lang._('Disabled') }}"
+             data-automatic="{{ lang._('Automatic') }}" data-hybrid="{{ lang._('Hybrid') }}"
+             data-advanced="{{ lang._('Manual') }}" data-disabled="{{ lang._('Disabled') }}"
+             data-plugin="{{ lang._('Add an outbound rule') }}"
+             data-native="{{ lang._('Automatic when the gateway is enabled') }}"
+             data-unchanged="{{ lang._('No rule added') }}">
+            <dl>
+                <dt>{{ lang._('Modem-facing interface') }}</dt>
+                <dd id="u5g-plan-parent"></dd>
+                <dt>{{ lang._('New GRE assignment') }}</dt>
+                <dd id="u5g-plan-interface"></dd>
+                <dt>{{ lang._('Gateways and monitor addresses') }}</dt>
+                <dd><span id="u5g-plan-gateway-state"></span><ul id="u5g-plan-gateways"></ul></dd>
+                <dt>{{ lang._('Outbound NAT mode') }}</dt>
+                <dd id="u5g-plan-mode"></dd>
+                <dt>{{ lang._('IPv4 outbound NAT') }}</dt>
+                <dd id="u5g-plan-nat4"></dd>
+                <dt class="u5g-plan-ipv6">{{ lang._('IPv6 outbound NAT') }}</dt>
+                <dd class="u5g-plan-ipv6" id="u5g-plan-nat6"></dd>
+                <dt class="u5g-plan-ipv6">{{ lang._('IPv6 lease alias') }}</dt>
+                <dd class="u5g-plan-ipv6" id="u5g-plan-alias"></dd>
+            </dl>
+            <button id="u5g-create" type="button" class="btn btn-primary">{{ lang._('Apply 5G WAN') }}</button>
+        </div>
     </div>
     <div id="u5g-managed-panel" style="display: none;">
         <p>{{ lang._('Managed GRE device') }} <strong id="u5g-device"></strong></p>

@@ -180,8 +180,8 @@ function reconcile(array $current, array $desired, bool $repair = false): void
 }
 
 function provision(
-    string $modem, bool $ipv6, bool $nat, string $monitor4, string $monitor6, string $name4, string $name6
-): void {
+    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, ?string $confirmed
+): array {
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
     $route = implode("\n", $lines);
@@ -192,19 +192,24 @@ function provision(
 
     $config = Config::getInstance()->lock();
     try {
-        $parent = convert_real_interface_to_friendly_interface_name($match[1]);
+        $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
-        ManagedWan::stage(
-            $modem, $parent ?? '', $ipv6, $nat, $devices, $monitor4, $monitor6, __NAMESPACE__ . '\\hasHostRoute',
-            $name4, $name6
+        $plan = ManagedWan::proposal(
+            $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute'
         );
+        $fingerprint = hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR));
+        if ($confirmed === null) {
+            return ['status' => 'ok', 'plan' => $plan, 'fingerprint' => $fingerprint];
+        }
+        if ($confirmed !== $fingerprint) {
+            throw new InvalidArgumentException('The WAN configuration changed. Preview the setup again before applying.');
+        }
+        ManagedWan::stage($plan);
         $config->save();
     } finally {
         $config->unlock();
     }
-    // The native objects are saved together. If applying fails, the same interface can be retried.
-    applyManagedWan();
-    reloadFilter();
+    return $plan;
 }
 
 function hasHostRoute(string $address): bool
@@ -267,17 +272,17 @@ function reloadFilter(): void
 
 function main(array $args): int
 {
-    [$action, $gateway, $alias] = array_pad($args, 3, null);
+    $action = $args[0] ?? null;
     if ($action === 'status' && count($args) === 1) {
         echo (string) (new Settings())->enabled === '1' ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
     }
-    $create = $action === 'create';
-    if ($create && (!in_array(count($args), [4, 6, 8], true) || !in_array($alias, ['0', '1'], true) ||
-        !in_array($args[3], ['0', '1'], true))) {
-        throw new InvalidArgumentException('Usage: u5g-wan create MODEM_LAN_IP IPV6 OUTBOUND_NAT [IPV4_MONITOR IPV6_MONITOR [IPV4_GATEWAY_NAME IPV6_GATEWAY_NAME]]');
+    $provision = in_array($action, ['preview', 'create'], true);
+    if ($provision && (count($args) !== ($action === 'create' ? 10 : 9) ||
+        array_diff(array_slice($args, 2, 3), ['0', '1']))) {
+        throw new InvalidArgumentException('Invalid arguments for 5G WAN setup.');
     }
-    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'forget-managed'], true) ||
+    if (!$provision && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'forget-managed'], true) ||
         ($action === 'enable' ? count($args) !== 3 : count($args) !== 1))) {
         throw new InvalidArgumentException('Usage: u5g-wan activate | enable GATEWAY EXTERNAL_ALIAS | disable | status');
     }
@@ -288,15 +293,22 @@ function main(array $args): int
         throw new RuntimeException('Could not lock the plugin configuration');
     }
     try {
-        if ($create) {
-            provision(
-                $gateway, $alias === '1', $args[3] === '1', $args[4] ?? 'auto', $args[5] ?? 'auto',
-                $args[6] ?? 'auto', $args[7] ?? 'auto'
+        $enableGateways = false;
+        if ($provision) {
+            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $confirmed] =
+                array_pad($args, 10, null);
+            $plan = provision(
+                $modem, $ipv6 === '1', $nat === '1', $activate === '1',
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $confirmed
             );
-            echo "OK\n";
-            return 0;
+            if ($action === 'preview') {
+                echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;
+                return 0;
+            }
+            $enableGateways = $plan['activate'];
         }
-        if ($action === 'apply-managed') {
+        if (in_array($action, ['create', 'apply-managed'], true)) {
+            // The native objects are already saved. Reconcile can retry failed live application.
             applyManagedWan();
         }
         $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
@@ -317,7 +329,7 @@ function main(array $args): int
             return 0;
         }
         if ($action === 'enable') {
-            saveSettings(true, $gateway, $alias);
+            saveSettings(true, $args[1], $args[2]);
         } elseif ($action === 'disable') {
             saveSettings(false);
         }
@@ -342,10 +354,14 @@ function main(array $args): int
         if ($current || $desired) {
             reconcile($current, $desired,
                 repair: in_array($action, ['enable', 'boot', 'activate', 'apply-managed'], true));
-        } elseif ($action === 'apply-managed') {
+        }
+        if ($enableGateways || $action === 'apply-managed') {
+            // Use the same native routing apply as System → Gateways.
+            run('/usr/local/etc/rc.routing_configure');
+        } elseif ($action === 'create') {
             reloadFilter();
         }
-        if ($action === 'apply-managed') {
+        if (in_array($action, ['create', 'apply-managed'], true)) {
             echo "OK\n";
         }
         return 0;
@@ -357,7 +373,7 @@ function main(array $args): int
 try {
     exit(main(array_slice($argv, 1)));
 } catch (Throwable $error) {
-    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'forget-managed'], true)) {
+    if (in_array($argv[1] ?? '', ['preview', 'create', 'apply-managed', 'forget-managed'], true)) {
         // The API needs actionable validation errors from configd's stdout.
         echo json_encode(['error' => $error->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
     } else {

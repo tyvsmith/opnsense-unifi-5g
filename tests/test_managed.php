@@ -47,4 +47,32 @@ foreach ([
     } catch (InvalidArgumentException) {
     }
 }
+
+$gatewayPlan = ManagedWan::gatewayPlan(
+    'opt2', 'fe80::5efe:c000:21e', false, false,
+    ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'invalid']], [], [], $occupied
+);
+expect(
+    $gatewayPlan === ['MY_5G' => ['family' => 'inet', 'peer' => ManagedWan::PEER, 'monitor' => '1.1.1.1', 'enabled' => false]],
+    'Ignore IPv6 fields in IPv4-only setup and leave gateways disabled by default'
+);
+$gatewayPlan = ManagedWan::gatewayPlan(
+    'opt2', 'fe80::5efe:c000:21e', true, true,
+    ['inet' => ['auto', 'auto'], 'inet6' => ['MY_5G_V6', '2001:4860:4860::8888']], [], ['1.1.1.1'], $occupied
+);
+expect($gatewayPlan['U5G_OPT2_V4']['monitor'] === '9.9.9.9', 'Preview finds an unused IPv4 monitor');
+expect(
+    $gatewayPlan['MY_5G_V6'] === [
+        'family' => 'inet6', 'peer' => 'fe80::5efe:c000:21e', 'monitor' => '2001:4860:4860::8888', 'enabled' => true,
+    ],
+    'Preview shows the requested IPv6 gateway and activation'
+);
+try {
+    ManagedWan::gatewayPlan(
+        'opt2', 'fe80::5efe:c000:21e', true, true,
+        ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'auto']], [], [], $occupied
+    );
+    throw new RuntimeException('Accepted the same name twice for dual stack');
+} catch (InvalidArgumentException) {
+}
 echo "Managed WAN plan checks passed\n";

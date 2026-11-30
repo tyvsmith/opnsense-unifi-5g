@@ -16,25 +16,26 @@ lease synchronization and WAN planning tests.
 
 ## Add a 5G WAN
 
-1. Open **Services → UniFi 5G Max WAN**. Enter the modem's reserved LAN address.
-   Leave IPv6 checked unless you only want IPv4. Under **Advanced gateway settings**,
-   choose gateway names or dedicated public monitor targets if needed. Since OPNsense routes each monitor through
-   the WAN it checks, setup skips system DNS addresses, existing monitor targets and
-   configured or active host routes. **Outbound NAT for forwarded traffic**
-   adds IPv6 NAT in Hybrid or Manual mode and IPv4 NAT in Manual mode. In Automatic
-   and Hybrid mode, OPNsense generates the IPv4 rules when the gateway is enabled.
-   The optional rules apply to forwarded traffic exiting 5G across internal networks.
-   Leave the box unchecked to use your own rules. The plugin preserves the global NAT mode.
-2. Click **Add 5G WAN**. The plugin finds the parent interface and creates the GRE device,
-   assigns it, and creates native monitored gateways. It permits GRE from the modem to
-   the OPNsense address on the parent interface. The inner IPv4 pair is
-   `100.127.125.129/31` on OPNsense and `100.127.125.128` on the modem.
-3. Under **System → Gateways**, enable the gateways you want to use. They start disabled
-   because OPNsense can use an enabled gateway in system-wide route selection. Use the
-   native settings to control default selection, gateway groups, and firewall policy.
-4. For IPv6, return to the plugin page and apply **Enable IPv6 lease service**. The gateway
-   and dedicated External NAT alias are preselected. Check the alias and gateway
-   monitor, then test both address families from a client routed through 5G.
+1. Open **Services → UniFi 5G Max WAN** and enter the modem's reserved LAN IPv4 address.
+   Leave **Provision IPv6** selected for dual stack. **Advanced gateway settings**
+   overrides the gateway names and dedicated public monitor addresses. OPNsense routes
+   each monitor through the WAN it checks, so setup rejects targets used by another
+   gateway, system DNS, or a host route.
+2. Choose **Enable gateways during setup** to start both gateway monitoring and the requested
+   IPv6 lease in the same apply. Leave it unchecked to review native routing settings before
+   enabling the gateways. Enabled gateways can participate in system-wide route selection.
+3. Choose **Outbound NAT for forwarded traffic** if you want the plugin to add rules for
+   internal traffic exiting 5G. It adds IPv6 NAT in Hybrid or Manual mode and IPv4 NAT in
+   Manual mode. In Automatic and Hybrid mode, OPNsense generates IPv4 rules when the
+   gateway is enabled. The plugin preserves the global NAT mode. Use native outbound
+   rules for narrower policies.
+4. Click **Preview 5G WAN**, review the detected parent and proposed GRE, gateways, and NAT,
+   then click **Apply 5G WAN**. The plugin permits GRE from the modem to the OPNsense
+   parent address. It uses `100.127.125.129/31` on OPNsense and `100.127.125.128` on the modem.
+5. Use native OPNsense settings for the primary WAN, gateway groups, and firewall policy.
+   If you staged the gateways disabled, enable them in **System → Gateways**, then apply
+   **Enable IPv6 lease service** on the plugin page if needed. Verify the gateways and
+   test traffic from a client routed through 5G.
 
 A matching existing GRE blocks creation. The plugin leaves that configuration intact.
 Use **Reconcile WAN** if setup or lease application fails. It checks the saved GRE
