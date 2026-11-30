@@ -1,7 +1,10 @@
 <script>
 $(function () {
     var confirmedSetup = null;
-    var modem = $('#u5g-modem');
+    var modem = $('#u5g-modem').attr({autocomplete: 'off', spellcheck: 'false'});
+    $('#u5g-description').attr({maxlength: 29, spellcheck: 'false'});
+    $('#u5g-name4, #u5g-name6').attr('maxlength', 32);
+    $('#u5g-ipv6').prop('checked', true);
     var leases = new Map();
     var parentNetworks = {};
     var natChoice = true;
@@ -36,11 +39,11 @@ $(function () {
         autoSelect: false,
         minLength: 0,
         showHintOnFocus: true,
-        source: function () {
+        source: function (query, process) {
             var now = Date.now() / 1000;
-            return Array.from(leases.values()).filter(function (lease) {
+            process(Array.from(leases.values()).filter(function (lease) {
                 return !lease.expire || lease.expire > now;
-            });
+            }));
         },
         displayText: function (lease) {
             return typeof lease === 'string' ? lease : [lease.address, lease.hostname, lease.hwaddr]
@@ -113,11 +116,11 @@ $(function () {
             parentNetworks = data.parentNetworks || {};
             var supportsNat = ['hybrid', 'advanced'].includes(data.natMode);
             $('#u5g-nat').prop('disabled', !supportsNat).prop('checked', supportsNat && natChoice);
-            parents.empty().append($('<option>').val('auto').text(parents.data('automatic')));
+            parents.empty().append($('<option>').val('auto').text(parents.data('hint')));
             Object.entries(data.parents).forEach(function(entry) {
                 $('<option>').val(entry[0]).text(entry[1] + ' (' + entry[0] + ')').appendTo(parents);
             });
-            parents.val(Object.hasOwn(data.parents, selection) ? selection : 'auto');
+            parents.val(Object.hasOwn(data.parents, selection) ? selection : 'auto').selectpicker('refresh');
             if (parents.val() !== selection) {
                 parents.trigger('change');
             }
@@ -137,21 +140,24 @@ $(function () {
         var panel = $('#u5g-diagnostics');
         var button = $('#u5g-refresh').prop('disabled', true);
         var summary = $('#u5g-diagnostic-summary').text('');
+        var leaseRow = $('#u5g-lease-row').hide();
+        var aliasRow = $('#u5g-alias-row').hide();
         var rows = $('#u5g-diagnostic-gateways').empty();
         $.getJSON('/api/u5gwan/service/diagnostics', function(data) {
             if (!data.available) {
                 summary.text(panel.data('unavailable'));
                 return;
             }
+            summary.text(panel.data(data.configured ? 'configured' : 'missing'));
             var lease = panel.data(data.enabled ? (data.observer ? 'waiting' : 'stopped') : 'disabled');
             if (data.address) {
                 lease = data.address + '/128';
                 if (data.lifetime !== null) {
-                    lease += ' · ' + data.lifetime + ' s';
+                    lease += ' (' + data.lifetime + ' s)';
                 }
-                lease += ' · ' + panel.data(data.aliasReady ? 'matched' : 'unmatched');
+                aliasRow.show().find('td').text(panel.data(data.aliasReady ? 'matched' : 'unmatched'));
             }
-            summary.text(data.device + ' · ' + panel.data(data.configured ? 'configured' : 'missing') + ' · ' + lease);
+            leaseRow.show().find('td').text(lease);
             data.gateways.forEach(function(gateway) {
                 $('<tr>').append($('<td>').text(gateway.name), $('<td>').text(gateway.status),
                     $('<td>').text(gateway.loss && gateway.loss !== '~' ? gateway.loss : '—')).appendTo(rows);
@@ -168,24 +174,30 @@ $(function () {
         natChoice = this.checked;
     });
 
-    $('#u5g-show-advanced').on('click', function () {
-        var expanded = this.getAttribute('aria-expanded') !== 'true';
-        $(this).attr('aria-expanded', expanded).find('i')
-            .toggleClass('fa-toggle-on text-success', expanded)
-            .toggleClass('fa-toggle-off text-danger', !expanded);
-        $('#u5g-advanced').toggle(expanded);
+    function showAdvancedFields() {
+        var advanced = $('#u5g-advanced-mode').is(':checked');
+        $('#frmU5GSetup [data-advanced="true"]').toggle(advanced);
+        $('#row_u5g-monitor6, #row_u5g-name6').toggle(advanced && $('#u5g-ipv6').is(':checked'));
+    }
+
+    $('#u5g-advanced-mode').on('change', showAdvancedFields);
+    $('#frmU5GSetup').on('submit', function (event) {
+        event.preventDefault();
     });
+    showAdvancedFields();
 
     function provision(button, endpoint, data) {
         button.prop('disabled', true);
         var result = $('#u5g-provision-result');
         ajaxCall('/api/u5gwan/service/' + endpoint, data, function (resp) {
             button.prop('disabled', false);
-            result.text(resp.status === 'ok' ? result.data('saved') : (resp.message || result.data('failed')));
+            var success = resp.status === 'ok';
+            result.text(success ? result.data('saved') : (resp.message || result.data('failed')))
+                .removeClass('hidden').toggleClass('alert-success', success).toggleClass('alert-danger', !success);
             load();
         }, function () {
             button.prop('disabled', false);
-            result.text(result.data('failed'));
+            result.text(result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
             load();
         });
     }
@@ -210,15 +222,15 @@ $(function () {
         $('#u5g-plan').hide();
     }
 
-    $('#u5g-create-panel').on('input change', 'input, select', function () {
+    $('#u5g-create-panel').on('input change', 'input:not(#u5g-advanced-mode), select', function () {
         clearPreview();
-        $('.u5g-advanced-ipv6').toggle($('#u5g-ipv6').is(':checked'));
+        showAdvancedFields();
     });
 
     $('#u5g-preview').on('click', function () {
         var button = $(this).prop('disabled', true);
         var input = setupInput();
-        var result = $('#u5g-provision-result').empty();
+        var result = $('#u5g-provision-result').addClass('hidden').empty();
         clearPreview();
         ajaxCall('/api/u5gwan/service/preview', input, function (resp) {
             button.prop('disabled', false);
@@ -226,7 +238,7 @@ $(function () {
                 return;
             }
             if (resp.status !== 'ok') {
-                result.text(resp.message || result.data('failed'));
+                result.text(resp.message || result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
                 return;
             }
             var plan = resp.plan;
@@ -252,7 +264,7 @@ $(function () {
             summary.show();
         }, function () {
             button.prop('disabled', false);
-            result.text(result.data('failed'));
+            result.text(result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
         });
     });
 
@@ -272,157 +284,142 @@ $(function () {
     });
 
     $('#u5g-delete').on('click', function () {
-        if (window.confirm($(this).data('confirmation'))) {
-            provision($(this), 'delete', {});
-        }
+        var button = $(this);
+        BootstrapDialog.show({
+            type: BootstrapDialog.TYPE_DANGER,
+            title: button.text().trim(),
+            message: button.data('confirmation'),
+            buttons: [
+                {label: button.data('cancel'), action: function (dialog) { dialog.close(); }},
+                {label: button.text().trim(), cssClass: 'btn-danger', action: function (dialog) {
+                    dialog.close();
+                    provision(button, 'delete', {});
+                }}
+            ]
+        });
     });
 
     load();
 });
 </script>
 
-<div class="content-box">
-    <div id="u5g-create-panel" class="form-inline" style="display: none;">
-        <table class="table table-striped table-condensed">
-            <colgroup><col style="width: 30%;"><col></colgroup>
-            <tbody>
-            <tr>
-                <td colspan="2">
-                    <button id="u5g-show-advanced" type="button" class="btn btn-link"
-                            aria-controls="u5g-advanced" aria-expanded="false">
-                        <i class="fa fa-toggle-off fa-fw text-danger" aria-hidden="true"></i>
-                        {{ lang._('Advanced mode') }}
-                    </button>
-                </td>
-            </tr>
-            <tr>
-                <th><label for="u5g-parent">{{ lang._('Modem-facing interface') }}</label></th>
-                <td><select id="u5g-parent" class="form-control" data-automatic="{{ lang._('Automatic') }}">
-                    <option value="auto">{{ lang._('Automatic') }}</option>
-                </select></td>
-            </tr>
-            <tr>
-                <th><label for="u5g-modem">{{ lang._('Modem LAN IPv4 address') }}</label></th>
-                <td style="position: relative;">
-                    <input id="u5g-modem" class="form-control" type="text" autocomplete="off"
-                        spellcheck="false" aria-describedby="u5g-modem-help">
-                    <span id="u5g-modem-help" class="help-block">
-                        {{ lang._('Enter an IPv4 address or select an interface to search its active DHCP leases and Dnsmasq reservations.') }}
-                    </span>
-                </td>
-            </tr>
-            <tr>
-                <th><label for="u5g-description">{{ lang._('Interface description') }}</label></th>
-                <td><input id="u5g-description" class="form-control" type="text" maxlength="29" placeholder="WAN_U5G"
-                           pattern="[A-Za-z][A-Za-z0-9_]{0,28}" spellcheck="false"></td>
-            </tr>
-            <tr>
-                <th><label for="u5g-ipv6">{{ lang._('Provision IPv6') }}</label></th>
-                <td><input id="u5g-ipv6" type="checkbox" checked></td>
-            </tr>
-            <tr>
-                <th><label for="u5g-nat">{{ lang._('Outbound NAT for forwarded traffic') }}</label></th>
-                <td><input id="u5g-nat" type="checkbox" disabled>
-                    {{ lang._('OPNsense can generate IPv4 NAT automatically. Plugin-managed IPv6 NAT requires Hybrid or Manual mode.') }}</td>
-            </tr>
-            <tr>
-                <th><label for="u5g-activate">{{ lang._('Enable WAN after Apply') }}</label></th>
-                <td><input id="u5g-activate" type="checkbox">
-                    {{ lang._('Start the WAN immediately. OPNsense may select its gateways as soon as they are enabled.') }}</td>
-            </tr>
-            </tbody>
-            <tbody id="u5g-advanced" style="display: none;">
-                <tr>
-                    <th><label for="u5g-monitor4">{{ lang._('IPv4 monitor address') }}</label></th>
-                    <td><input id="u5g-monitor4" class="form-control" type="text" placeholder="{{ lang._('Automatic') }}"></td>
-                </tr>
-                <tr>
-                    <th><label for="u5g-name4">{{ lang._('IPv4 gateway name') }}</label></th>
-                    <td><input id="u5g-name4" class="form-control" type="text" maxlength="32" placeholder="{{ lang._('Automatic') }}"></td>
-                </tr>
-                <tr class="u5g-advanced-ipv6">
-                    <th><label for="u5g-monitor6">{{ lang._('IPv6 monitor address') }}</label></th>
-                    <td><input id="u5g-monitor6" class="form-control" type="text" placeholder="{{ lang._('Automatic') }}"></td>
-                </tr>
-                <tr class="u5g-advanced-ipv6">
-                    <th><label for="u5g-name6">{{ lang._('IPv6 gateway name') }}</label></th>
-                    <td><input id="u5g-name6" class="form-control" type="text" maxlength="32" placeholder="{{ lang._('Automatic') }}"></td>
-                </tr>
-                <tr>
-                    <td></td>
-                    <td>{{ lang._('Blank gateway names use the interface description. Use dedicated monitor targets for this WAN.') }}</td>
-                </tr>
-            </tbody>
-            <tfoot>
-                <tr><td colspan="2">
-                    <button id="u5g-preview" type="button" class="btn btn-default">{{ lang._('Preview 5G WAN') }}</button>
-                </td></tr>
-            </tfoot>
-        </table>
-        <div id="u5g-plan" style="display: none;"
-             data-active="{{ lang._('Enabled') }}" data-inactive="{{ lang._('Disabled') }}"
-             data-automatic="{{ lang._('Automatic') }}" data-hybrid="{{ lang._('Hybrid') }}"
-             data-advanced="{{ lang._('Manual') }}" data-disabled="{{ lang._('Disabled') }}"
-             data-plugin="{{ lang._('Add an outbound rule') }}"
-             data-native="{{ lang._('Automatic when the gateway is enabled') }}"
-             data-unchanged="{{ lang._('No rule added') }}">
-            <dl>
-                <dt>{{ lang._('Modem-facing interface') }}</dt>
-                <dd id="u5g-plan-parent"></dd>
-                <dt>{{ lang._('New GRE assignment') }}</dt>
-                <dd id="u5g-plan-interface"></dd>
-                <dt>{{ lang._('Gateways and monitor addresses') }}</dt>
-                <dd><span id="u5g-plan-gateway-state"></span><ul id="u5g-plan-gateways"></ul></dd>
-                <dt>{{ lang._('Outbound NAT mode') }}</dt>
-                <dd id="u5g-plan-mode"></dd>
-                <dt>{{ lang._('IPv4 outbound NAT') }}</dt>
-                <dd id="u5g-plan-nat4"></dd>
-                <dt class="u5g-plan-ipv6">{{ lang._('IPv6 outbound NAT') }}</dt>
-                <dd class="u5g-plan-ipv6" id="u5g-plan-nat6"></dd>
-                <dt class="u5g-plan-ipv6">{{ lang._('IPv6 lease alias') }}</dt>
-                <dd class="u5g-plan-ipv6" id="u5g-plan-alias"></dd>
-            </dl>
-            <button id="u5g-create" type="button" class="btn btn-primary">{{ lang._('Apply 5G WAN') }}</button>
+<div id="u5g-provision-result" class="alert hidden" role="status" style="white-space: pre-line;"
+     data-saved="{{ lang._('Changes applied') }}"
+     data-failed="{{ lang._('Could not apply changes. Check the system log.') }}"></div>
+
+<div id="u5g-create-panel" style="display: none;">
+    <div class="content-box">
+        <form id="frmU5GSetup" class="form-inline">
+            <table class="table table-striped table-condensed">
+                <colgroup><col style="width: 25%;"><col style="width: 40%;"><col></colgroup>
+                <tbody>
+                    <tr>
+                        <td colspan="3">
+                            <label for="u5g-advanced-mode">
+                                <input id="u5g-advanced-mode" type="checkbox" aria-controls="u5g-setup-fields">
+                                {{ lang._('Advanced mode') }}
+                            </label>
+                        </td>
+                    </tr>
+                </tbody>
+                <tbody id="u5g-setup-fields">
+                    {% for field in setupForm['sections'][0]['children'] %}
+                        {{ partial("layout_partials/form_input_tr", field) }}
+                    {% endfor %}
+                </tbody>
+            </table>
+        </form>
+    </div>
+    <section class="grid-bottom-reserve __mt">
+        <div class="alert content-box">
+            <button id="u5g-preview" type="button" class="btn btn-primary">{{ lang._('Preview') }}</button>
         </div>
+    </section>
+    <div id="u5g-plan" style="display: none;"
+         data-active="{{ lang._('Enabled') }}" data-inactive="{{ lang._('Disabled') }}"
+         data-automatic="{{ lang._('Automatic') }}" data-hybrid="{{ lang._('Hybrid') }}"
+         data-advanced="{{ lang._('Manual') }}" data-disabled="{{ lang._('Disabled') }}"
+         data-plugin="{{ lang._('New rule') }}"
+         data-native="{{ lang._('Automatic when enabled') }}"
+         data-unchanged="{{ lang._('Unchanged') }}">
+        <div class="content-box">
+            <table class="table table-striped table-condensed">
+                <colgroup><col style="width: 25%;"><col></colgroup>
+                <thead><tr><th colspan="2">{{ lang._('Setup preview') }}</th></tr></thead>
+                <tbody>
+                    <tr><th scope="row">{{ lang._('Modem interface') }}</th><td id="u5g-plan-parent"></td></tr>
+                    <tr><th scope="row">{{ lang._('WAN interface') }}</th><td id="u5g-plan-interface"></td></tr>
+                    <tr>
+                        <th scope="row">{{ lang._('Gateways') }}</th>
+                        <td><span id="u5g-plan-gateway-state"></span><ul id="u5g-plan-gateways"></ul></td>
+                    </tr>
+                    <tr><th scope="row">{{ lang._('Outbound NAT mode') }}</th><td id="u5g-plan-mode"></td></tr>
+                    <tr><th scope="row">{{ lang._('IPv4 NAT') }}</th><td id="u5g-plan-nat4"></td></tr>
+                    <tr class="u5g-plan-ipv6">
+                        <th scope="row">{{ lang._('IPv6 NAT') }}</th><td id="u5g-plan-nat6"></td>
+                    </tr>
+                    <tr class="u5g-plan-ipv6">
+                        <th scope="row">{{ lang._('Lease alias') }}</th><td id="u5g-plan-alias"></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <section class="grid-bottom-reserve __mt">
+            <div class="alert content-box">
+                <button id="u5g-create" type="button" class="btn btn-primary">{{ lang._('Apply') }}</button>
+            </div>
+        </section>
     </div>
-    <div id="u5g-managed-panel" style="display: none;">
-        <table class="table table-striped table-condensed">
-            <colgroup><col style="width: 30%;"><col></colgroup>
-            <tbody>
-                <tr><th>{{ lang._('Managed GRE device') }}</th><td id="u5g-device"></td></tr>
-                <tr>
-                    <th><label for="u5g-enabled">{{ lang._('Enable 5G WAN') }}</label></th>
-                    <td><input type="checkbox" id="u5g-enabled"></td>
-                </tr>
-            </tbody>
-            <tfoot>
-                <tr><td colspan="2">
-                    <button id="u5g-repair" type="button" class="btn btn-default">{{ lang._('Reconcile WAN') }}</button>
-                    <button id="u5g-delete" type="button" class="btn btn-danger"
-                            data-confirmation="{{ lang._('Delete the managed GRE, interface, gateways, lease alias, and outbound NAT rules?') }}">
-                        {{ lang._('Delete WAN setup') }}
-                    </button>
-                </td></tr>
-            </tfoot>
-        </table>
+</div>
+
+<div id="u5g-managed-panel" style="display: none;">
+    <div class="content-box">
+        <form id="frmU5GManaged" class="form-inline">
+            <table class="table table-striped table-condensed">
+                <colgroup><col style="width: 25%;"><col style="width: 40%;"><col></colgroup>
+                <tbody>
+                    {{ partial("layout_partials/form_input_tr", [
+                        'id': 'u5g-device', 'label': lang._('GRE device'), 'type': 'info'
+                    ]) }}
+                    {{ partial("layout_partials/form_input_tr", [
+                        'id': 'u5g-enabled', 'label': lang._('Enable WAN'), 'type': 'checkbox',
+                        'help': lang._('Enable the 5G interface and its gateways.')
+                    ]) }}
+                </tbody>
+            </table>
+        </form>
     </div>
-    <p id="u5g-provision-result" role="status" style="white-space: pre-line;" data-saved="{{ lang._('5G WAN configuration applied') }}"
-       data-failed="{{ lang._('Unable to configure the 5G WAN. Check the system log.') }}"></p>
+    <section class="grid-bottom-reserve __mt">
+        <div class="alert content-box">
+            <button id="u5g-repair" type="button" class="btn btn-default">{{ lang._('Reconcile') }}</button>
+            <button id="u5g-delete" type="button" class="btn btn-danger" data-cancel="{{ lang._('Cancel') }}"
+                    data-confirmation="{{ lang._('Remove this WAN and its managed gateways and NAT rules?') }}">
+                {{ lang._('Delete') }}
+            </button>
+        </div>
+    </section>
 </div>
 <div id="u5g-diagnostics" class="content-box" style="display: none;"
-     data-configured="{{ lang._('GRE configured') }}" data-missing="{{ lang._('GRE unavailable') }}"
-     data-disabled="{{ lang._('IPv6 lease disabled') }}" data-stopped="{{ lang._('IPv6 lease service is stopped') }}"
-     data-waiting="{{ lang._('Waiting for a usable IPv6 lease') }}"
-     data-matched="{{ lang._('NAT alias matches') }}" data-unmatched="{{ lang._('NAT alias is not synchronized') }}"
-     data-unavailable="{{ lang._('Status unavailable. Check the system log.') }}">
+     data-configured="{{ lang._('GRE ready') }}" data-missing="{{ lang._('GRE unavailable') }}"
+     data-disabled="{{ lang._('Disabled') }}" data-stopped="{{ lang._('Service stopped') }}"
+     data-waiting="{{ lang._('Waiting for lease') }}"
+     data-matched="{{ lang._('In sync') }}" data-unmatched="{{ lang._('Waiting for address') }}"
+     data-unavailable="{{ lang._('Status unavailable') }}">
     <table class="table table-striped table-condensed">
-        <thead>
-            <tr><th colspan="3" id="u5g-diagnostic-summary" role="status"></th></tr>
-            <tr><th>{{ lang._('Gateway') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('Loss') }}</th></tr>
-        </thead>
-        <tbody id="u5g-diagnostic-gateways"></tbody>
-        <tfoot><tr><td colspan="3">
-            <button id="u5g-refresh" class="btn btn-default" type="button">{{ lang._('Refresh status') }}</button>
-        </td></tr></tfoot>
+        <colgroup><col style="width: 25%;"><col></colgroup>
+        <tbody>
+            <tr><th scope="row">{{ lang._('Status') }}</th><td id="u5g-diagnostic-summary" role="status"></td></tr>
+            <tr id="u5g-lease-row"><th scope="row">{{ lang._('IPv6 lease') }}</th><td></td></tr>
+            <tr id="u5g-alias-row"><th scope="row">{{ lang._('NAT alias') }}</th><td></td></tr>
+        </tbody>
     </table>
+    <table class="table table-striped table-condensed">
+        <thead><tr><th>{{ lang._('Gateway') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('Loss') }}</th></tr></thead>
+        <tbody id="u5g-diagnostic-gateways"></tbody>
+    </table>
+    <section class="grid-bottom-reserve">
+        <div class="alert content-box">
+            <button id="u5g-refresh" class="btn btn-default" type="button">{{ lang._('Refresh') }}</button>
+        </div>
+    </section>
 </div>
