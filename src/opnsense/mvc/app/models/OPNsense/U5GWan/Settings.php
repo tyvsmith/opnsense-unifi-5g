@@ -49,7 +49,8 @@ class Settings extends BaseModel
         $name = $this->gatewayName();
         $alias = $this->aliasName();
         $gateway = (new Gateways())->gatewaysIndexedByName()[$name] ?? [];
-        $device = ManagedWan::device();
+        $tunnel = ManagedWan::tunnel();
+        $device = $tunnel['greif'] ?? '';
         $peer = explode('%', $gateway['gateway'] ?? '')[0];
         if ($name === '' || $alias === '' || $device === '' || ($gateway['if'] ?? '') !== $device ||
             ($gateway['ipprotocol'] ?? '') !== 'inet6' || !is_linklocal($peer) ||
@@ -62,6 +63,7 @@ class Settings extends BaseModel
             'alias' => $alias,
             'device' => $device,
             'interface' => $gateway['interface'],
+            'modem' => $tunnel['remote-addr'],
         ];
     }
 }

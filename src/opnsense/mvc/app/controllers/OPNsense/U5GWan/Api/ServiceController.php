@@ -27,7 +27,7 @@ class ServiceController extends ApiControllerBase
             $gateways = new Gateways();
             $row = [
                 'wan' => (string) ($config->interfaces->{$assignment}->descr ?? $device),
-                'modem' => $tunnel['remote-addr'] ?? '',
+                'modem' => $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
                 'enabled' => ManagedWan::deviceEnabled(),
                 'ipv6' => $draft['ipv6'] ?? $settings->ipv6Enabled(),
                 'nat' => $draft['nat'] ?? $settings->natEnabled(),
@@ -52,7 +52,8 @@ class ServiceController extends ApiControllerBase
                     default => gettext('Configured'),
                 };
             }
-        } elseif ($enabled) {
+        }
+        if ($enabled || $row !== null) {
             $interfaces = json_decode($backend->configdRun('interface list ifconfig'), true) ?? [];
             foreach ($config->interfaces->children() as $name => $interface) {
                 $device = (string) $interface->if;
@@ -136,6 +137,11 @@ class ServiceController extends ApiControllerBase
             return $this->error('name6', gettext('Enter a valid OPNsense gateway name.'));
         }
         $args[] = $name ?: 'auto';
+        $modem = trim((string) $this->request->getPost('modem'));
+        if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));
+        }
+        $args[] = $modem;
         return $this->applyManaged('u5gwan edit ' . implode(' ', $args));
     }
 

@@ -67,11 +67,10 @@ class ManagedWan
         while (in_array("opt$slot", $interfaces, true)) {
             $slot++;
         }
-        $octets = array_map('intval', explode('.', $modem));
         return [
             'device' => "gre$index",
             'interface' => "opt$slot",
-            'peer6' => sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]),
+            'peer6' => self::modemPeer6($modem),
             'nat' => $nat,
             'nat4' => $nat && $mode === 'advanced',
             'nat6' => $nat && $ipv6,
@@ -92,8 +91,14 @@ class ManagedWan
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
             preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $modem) ||
             in_array($modem, [self::LOCAL, self::PEER], true)) {
-            throw new InvalidArgumentException('Enter the modem’s LAN IPv4 address.');
+            throw new InvalidArgumentException('Enter the modem’s LAN IPv4 address.', 1);
         }
+    }
+
+    private static function modemPeer6(string $modem): string
+    {
+        $octets = array_map('intval', explode('.', $modem));
+        return sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]);
     }
 
     public static function monitor(int $family, string $override, array $reserved, callable $hasHostRoute): string
@@ -246,9 +251,25 @@ class ManagedWan
     {
         $settings = new Settings();
         $config = Config::getInstance()->object();
-        $interface = self::assignment(self::device());
+        $tunnel = self::tunnel();
+        $interface = self::assignment($tunnel['greif'] ?? '');
         if ($interface === null) {
             throw new InvalidArgumentException('The managed GRE or interface assignment is missing.');
+        }
+        $modem = $options['modem'] ?? $tunnel['remote-addr'];
+        self::validateModem($modem);
+        $endpoint = [];
+        if ($modem !== $tunnel['remote-addr']) {
+            $parent = $options['parent'] ?? '';
+            if ($parent === '' || $parent === $interface) {
+                throw new InvalidArgumentException('The modem must be directly reachable outside the managed GRE.', 1);
+            }
+            foreach ((new Gre())->gre->iterateItems() as $other) {
+                if ((string) $other->greif !== $tunnel['greif'] && (string) $other->{'remote-addr'} === $modem) {
+                    throw new InvalidArgumentException('The modem address is already used by another GRE device.', 1);
+                }
+            }
+            $endpoint = ['local-addr' => $parent, 'remote-addr' => $modem];
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         if ($options['nat'] && ($error = self::natError($mode, $options['ipv6'])) !== null) {
@@ -260,7 +281,7 @@ class ManagedWan
         $reserved = self::reservedMonitors($config, $names);
         $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-            if ($family === 6 && !$options['ipv6']) {
+            if ($family === 6 && !$options['ipv6'] && (!$endpoint || (string) $settings->managedGateway === '')) {
                 continue;
             }
             $id = (string) $settings->$field;
@@ -269,7 +290,7 @@ class ManagedWan
                 ($item !== null && (string) $item->interface !== $interface)) {
                 throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
             }
-            $target = $options["monitor$family"];
+            $target = $family === 6 && !$options['ipv6'] ? (string) $item->monitor : $options["monitor$family"];
             $saved = (string) ($item?->monitor ?? '');
             $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
                 self::monitor($family, $target, $reserved, $hasHostRoute);
@@ -278,6 +299,9 @@ class ManagedWan
                     throw new InvalidArgumentException('The managed IPv6 lease alias is missing or disabled.');
                 }
                 $changes[$family] = ['id' => $id, 'monitor' => $monitor];
+                if ($family === 6 && $endpoint) {
+                    $changes[$family]['peer'] = self::modemPeer6($modem);
+                }
                 continue;
             }
 
@@ -292,13 +316,10 @@ class ManagedWan
                     throw new InvalidArgumentException("Firewall alias $aliasName already exists.");
                 }
             }
-            $modem = self::tunnel()['remote-addr'];
-            self::validateModem($modem);
-            $octets = array_map('intval', explode('.', $modem));
             $changes[6] = ['name' => $name, 'monitor' => $monitor, 'alias' => $aliasName,
-                'peer' => sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3])];
+                'peer' => self::modemPeer6($modem)];
         }
-        return ['interface' => $interface, 'gateways' => $changes, 'mode' => $mode];
+        return ['interface' => $interface, 'gateways' => $changes, 'mode' => $mode, 'endpoint' => $endpoint];
     }
 
     public static function applyOptions(array $options, callable $hasHostRoute): void
@@ -313,10 +334,19 @@ class ManagedWan
         $enabled = isset($assignment->enable);
         $assignment->enable = '1';
         (new InterfaceField())->resetStaticOptions();
+        if ($plan['endpoint']) {
+            $gre = new Gre();
+            $gre->getNodeByReference('gre.' . (string) $settings->managedGre)->setNodes($plan['endpoint']);
+            $gre->serializeToConfig();
+        }
         $gateways = new Gateways();
         foreach ($plan['gateways'] as $change) {
             if (isset($change['id'])) {
-                $gateways->getNodeByReference('gateway_item.' . $change['id'])->monitor = $change['monitor'];
+                $item = $gateways->getNodeByReference('gateway_item.' . $change['id']);
+                $item->monitor = $change['monitor'];
+                if (isset($change['peer'])) {
+                    $item->gateway = $change['peer'];
+                }
             } else {
                 $settings->managedGateway = self::addGateway($gateways, $interface, $change['name'], [
                     'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'], 'enabled' => false,

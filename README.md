@@ -85,7 +85,8 @@ Clear the device's **Enabled** checkbox and click **Apply** to pause it.
 Disabling the plugin and applying pauses the device and preserves its setting.
 Use **Edit** and **Apply** to change IPv6, outbound NAT, or monitor targets.
 Turning off IPv6 keeps its gateway and alias so existing references survive.
-To change the modem address or existing names, delete the device and add it again.
+If the modem LAN address changes, update it in **Edit**, then click **Apply**.
+The 5G link reconnects while its interface and gateway names stay in place.
 
 Delete removes the managed GRE, assignment, gateways, lease alias, and
 plugin-created NAT rules. Remove any reported references and retry before

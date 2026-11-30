@@ -107,7 +107,7 @@ $(function () {
         minLength: 1,
         showHintOnFocus: true,
         source: function (query, process) {
-            process(editing ? [] : suggestions.filter(item => !item.expire || Number(item.expire) > Date.now() / 1000));
+            process(suggestions.filter(item => !item.expire || Number(item.expire) > Date.now() / 1000));
         },
         displayText: item => [item.address, item.hostname, item.hwaddr].filter(Boolean).join(' · '),
         updater: item => item.address
@@ -126,7 +126,7 @@ $(function () {
             }
         }
         function refresh() {
-            if (input.is(':focus') && !editing) {
+            if (input.is(':focus')) {
                 input.typeahead('lookup');
             }
         }
@@ -175,7 +175,7 @@ $(function () {
     function openDevice(edit) {
         editing = edit;
         form[0].reset();
-        field('modem').typeahead('hide').val(edit ? settings.row.modem : '').prop('readonly', edit);
+        field('modem').typeahead('hide').val(edit ? settings.row.modem : '');
         suggestions = [];
         const row = edit ? settings.row : null;
         field('description').val(row?.wan || '').prop('readonly', edit);
@@ -196,9 +196,7 @@ $(function () {
         }
         dialogState();
         dialog.modal('show');
-        if (!edit) {
-            loadSuggestions();
-        }
+        loadSuggestions();
     }
 
     function saveDevice() {
@@ -212,11 +210,11 @@ $(function () {
             field('nat').focus();
             return;
         }
-        const data = {};
+        const data = {modem: field('modem').val().trim()};
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
         ['monitor4', 'monitor6', 'name6'].forEach(name => data[name] = field(name).val().trim());
         if (!editing) {
-            ['modem', 'description', 'name4'].forEach(name => data[name] = field(name).val().trim());
+            ['description', 'name4'].forEach(name => data[name] = field(name).val().trim());
         }
         notify(modalError, '');
         notify(status, '');
@@ -266,7 +264,7 @@ $(function () {
         event.preventDefault();
         saveDevice();
     });
-    dialog.on('shown.bs.modal', function () { field(editing ? 'monitor4' : 'modem').focus(); });
+    dialog.on('shown.bs.modal', function () { field('modem').focus(); });
     dialog.on('hide.bs.modal', function () { field('modem').typeahead('hide'); });
     dialog.find('.modal-body').prepend(modalError, $('#u5g-nat-error'), $('#u5g-locked'));
     load();
@@ -367,7 +365,7 @@ $(function () {
 #u5g-device-row.row-disabled { opacity: 0.4; }
 </style>
 <div id="u5g-locked" class="text-muted __mb hidden">
-    {{ lang._('The modem address, interface name, and existing gateway names are fixed after creation.') }}
+    {{ lang._('The interface name and existing gateway names are fixed after creation.') }}
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>

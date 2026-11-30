@@ -52,7 +52,7 @@ function render(array $attachment): void
     }
 }
 
-function configureNativeLease(array $attachment, bool $enable): void
+function configureNativeLease(array $attachment, bool $enable, bool $renew = false): void
 {
     $device = $attachment['device'];
     $interface = $attachment['interface'];
@@ -122,7 +122,7 @@ function configureNativeLease(array $attachment, bool $enable): void
     $pidfile = '/var/run/dhcp6c.pid';
     if (isvalidpid($pidfile)) {
         // HUP reloads every interface on the shared client.
-        if ($linkRepaired || $before !== file_get_contents($merged)) {
+        if ($renew || $linkRepaired || $before !== file_get_contents($merged)) {
             killbypid($pidfile, 'HUP', false);
         }
     } elseif ($enable) {
@@ -133,6 +133,7 @@ function configureNativeLease(array $attachment, bool $enable): void
 function reconcile(array $current, array $desired, bool $repair = false): void
 {
     $changed = $current !== $desired;
+    $modemChanged = isset($current['modem'], $desired['modem']) && $current['modem'] !== $desired['modem'];
     if ($current && $changed) {
         if (running()) {
             run(SERVICE . ' stop');
@@ -147,7 +148,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
         // Retain the attachment so a failed apply can still be disabled or retried.
         render($desired);
         if ($changed || $repair || !running()) {
-            configureNativeLease($desired, true);
+            configureNativeLease($desired, true, renew: $modemChanged);
         }
         if (!running()) {
             run(SERVICE . ' start');
@@ -158,7 +159,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
     }
 }
 
-function provision(string $modem, bool $ipv6, bool $nat, array $overrides, string $description): void
+function modemParent(string $modem): string
 {
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
@@ -168,12 +169,30 @@ function provision(string $modem, bool $ipv6, bool $nat, array $overrides, strin
         throw new InvalidArgumentException('The modem must be directly reachable on an assigned OPNsense interface.', 1);
     }
 
+    $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
+    if ($parent === '' || !isset(Config::getInstance()->object()->interfaces->$parent->enable) ||
+        !is_ipaddrv4(get_interface_ip($parent))) {
+        throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.', 1);
+    }
+    return $parent;
+}
+
+function withModemParent(array $options): array
+{
+    if (isset($options['modem']) && $options['modem'] !== (ManagedWan::tunnel()['remote-addr'] ?? '')) {
+        $options['parent'] = modemParent($options['modem']);
+    }
+    return $options;
+}
+
+function provision(string $modem, bool $ipv6, bool $nat, array $overrides, string $description): void
+{
     $config = Config::getInstance()->lock();
     try {
         if (!ManagedWan::serviceEnabled()) {
             throw new InvalidArgumentException('Enable UniFi 5G WAN before adding a device.');
         }
-        $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
+        $parent = modemParent($modem);
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         ManagedWan::stage(ManagedWan::proposal(
             $modem, $parent, $ipv6, $nat, false, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute', $description
@@ -356,10 +375,10 @@ function stageSettings(string $action, array $args): void
     try {
         $settings = new Settings();
         if ($action === 'edit') {
-            [, $ipv6, $nat, $monitor4, $monitor6, $name6] = $args;
+            [, $ipv6, $nat, $monitor4, $monitor6, $name6, $modem] = $args;
             $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
-                'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6];
-            $plan = ManagedWan::editPlan($options, __NAMESPACE__ . '\\hasHostRoute');
+                'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6, 'modem' => $modem];
+            $plan = ManagedWan::editPlan(withModemParent($options), __NAMESPACE__ . '\\hasHostRoute');
             foreach ($plan['gateways'] as $family => $change) {
                 $options["monitor$family"] = $change['monitor'];
             }
@@ -450,7 +469,7 @@ function main(array $args): int
     }
     $expected = match ($action) {
         'create' => 9,
-        'edit' => 6,
+        'edit' => 7,
         'set-service', 'set-enabled' => 2,
         'boot', 'activate', 'remove', 'apply-managed', 'delete-managed' => 1,
         default => 0,
@@ -470,6 +489,9 @@ function main(array $args): int
     try {
         $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
         $managed = (string) (new Settings())->managedGre !== '';
+        if ($current && !isset($current['modem'])) {
+            $current['modem'] = ManagedWan::tunnel()['remote-addr'] ?? '';
+        }
         $before = $managed && in_array($action, ['apply-managed', 'delete-managed', 'remove'], true)
             ? managedMonitorRoutes() : [];
         if ($action === 'remove' && !$managed && !$current) {
@@ -489,13 +511,15 @@ function main(array $args): int
             echo "OK\n";
             return 0;
         } elseif ($action === 'apply-managed') {
-            $options = (new Settings())->pendingOptions();
+            $options = withModemParent((new Settings())->pendingOptions());
             if ($options) {
                 ManagedWan::editPlan($options, __NAMESPACE__ . '\\hasHostRoute');
             }
             if ($managed || $current) {
                 changeManagedWan(ManagedWan::serviceEnabled(), $current, global: true, options: $options);
-                $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
+                if (!is_file(RUNTIME)) {
+                    $current = [];
+                }
             }
         } elseif ($action === 'delete-managed' || ($action === 'remove' && $managed)) {
             try {
