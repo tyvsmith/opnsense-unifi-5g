@@ -37,7 +37,6 @@ www: "$www"
 prefix: /usr/local
 categories: [net]
 licenses: [$license]
-deps: { opnsense: { origin: "opnsense/opnsense", version: "26.7.10" } }
 EOF
 (cd "$stage" && find usr -type f -print | sort | sed 's,^,/,') > "$work/plist"
 pkg create -r "$stage" -m "$work/metadata" -p "$work/plist" -o "$out"

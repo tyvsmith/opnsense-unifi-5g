@@ -20,5 +20,9 @@ if [ "$(/usr/local/sbin/configctl -w 10 configd lookup 'u5gwan create')" != OK ]
     exit 1
 fi
 
+# Keep the native model hook when overriding the generated configd restart.
+if [ -f /usr/local/opnsense/mvc/script/run_migrations.php ]; then
+    /usr/local/opnsense/mvc/script/run_migrations.php OPNsense/U5GWan
+fi
 /usr/local/etc/rc.configure_plugins POST_INSTALL
 /usr/local/sbin/u5g-wan activate
