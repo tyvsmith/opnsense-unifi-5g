@@ -241,11 +241,11 @@ class ManagedWan
             $item = $gateways->gateway_item->Add();
             $item->setNodes([
                 'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-                'ipprotocol' => $family, 'gateway' => $gateway['peer'], 'fargw' => '1', 'priority' => '255',
+                'ipprotocol' => $family, 'gateway' => $gateway['peer'], 'priority' => '255',
                 'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
                 'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
-                // UniFi 5G GRE can drop IPv4 echo requests with dpinger's 1-byte default payload.
-                'data_length' => $family === 'inet' ? '4' : '',
+                // UniFi 5G GRE can drop short echo probes. Use a 4-byte payload on both gateways.
+                'data_length' => '4',
             ]);
             $slot = $family === 'inet6' ? 'managedGateway' : 'managedGateway4';
             $settings->$slot = (string) $item->getAttribute('uuid');
