@@ -39,7 +39,8 @@ lease synchronization and WAN planning tests.
 A matching existing GRE blocks creation. The plugin leaves that configuration intact.
 Use **Reconcile WAN** if setup or lease application fails. It checks the saved GRE
 and reapplies the plugin settings. OPNsense handles native GRE reconfiguration
-and lease reacquisition after a parent address change.
+after a parent address change. The lease service re-enables GRE IPv6 if a parent
+interface reconfigure disables it.
 
 ## IPv6 behavior
 
@@ -48,6 +49,11 @@ through OPNsense's built-in DHCPv6 client. OPNsense generates the DHCPv6
 firewall rules. The plugin keeps the dedicated External alias and gateway
 monitor synchronized with the usable address on GRE. It discards unsolicited
 modem DNS options and requires no modem SSH credentials.
+
+On OPNsense 26.7.10, the generic Interfaces page rejects DHCPv6 on a tunnel
+assignment. Disable the plugin's IPv6 lease service before editing that
+assignment there, then re-enable the service to restore the DHCPv6 override.
+Check GRE lease acquisition and parent-interface recovery after a firmware upgrade.
 
 If you manage your own NAT66, use the dedicated alias as the translation
 target. The plugin replaces or clears its entire table.

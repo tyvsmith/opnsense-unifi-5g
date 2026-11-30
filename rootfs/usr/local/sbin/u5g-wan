@@ -99,9 +99,9 @@ function configureNativeLease(array $attachment, bool $enable): void
                 throw new InvalidArgumentException('Clear the GRE assignment’s existing IPv6 configuration first.');
             }
 
-            if (!$owned || (string) $wan->ipaddrv6 !== 'dhcp6' || (string) $wan->adv_dhcp6_config_file_override !== '1') {
+            if (!$owned || (string) $wan->ipaddrv6 !== 'dhcp6' || empty($wan->adv_dhcp6_config_file_override)) {
                 $wan->ipaddrv6 = 'dhcp6';
-                $wan->adv_dhcp6_config_file_override = '1';
+                $wan->adv_dhcp6_config_file_override = 'file';
                 $wan->adv_dhcp6_config_file_override_path = DHCP6_OVERRIDE;
                 $config->save();
                 $configChanged = true;
@@ -341,7 +341,7 @@ function main(array $args): int
         }
         if ($current || $desired) {
             reconcile($current, $desired,
-                repair: in_array($action, ['boot', 'activate', 'apply-managed'], true));
+                repair: in_array($action, ['enable', 'boot', 'activate', 'apply-managed'], true));
         } elseif ($action === 'apply-managed') {
             reloadFilter();
         }

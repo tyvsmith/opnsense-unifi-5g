@@ -30,6 +30,19 @@ class NativeLeaseTests(unittest.TestCase):
         output = f"inet6 {self.address} prefixlen 128\ninet6 2001:4860:1::2 prefixlen 128"
         self.assertIsNone(lease.active_address(output))
 
+    def test_parent_reconfigure_repairs_ipv6_without_reloading_dhcp(self):
+        disabled = f"inet6 {self.address} prefixlen 128 tentative\nnd6 options=2b<IFDISABLED,AUTO_LINKLOCAL>"
+        usable = f"inet6 {self.address} prefixlen 128\nnd6 options=23<ACCEPT_RTADV,AUTO_LINKLOCAL>"
+        command = Mock(side_effect=[disabled, "", usable])
+
+        self.assertIsNone(lease.poll_address("gre0", command))
+        self.assertEqual(lease.poll_address("gre0", command), self.address)
+        self.assertEqual([call.args for call in command.call_args_list], [
+            ("/sbin/ifconfig", "-L", "gre0"),
+            ("/sbin/ifconfig", "gre0", "inet6", "-ifdisabled", "auto_linklocal"),
+            ("/sbin/ifconfig", "-L", "gre0"),
+        ])
+
     def test_unchanged_address_does_not_reload_anything(self):
         command = Mock(return_value=self.address)
         with patch.object(lease, "monitor_source", return_value=self.address):

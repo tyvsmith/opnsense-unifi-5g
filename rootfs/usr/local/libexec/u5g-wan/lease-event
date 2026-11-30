@@ -33,6 +33,15 @@ def active_address(output):
     return next(iter(addresses)) if len(addresses) == 1 else None
 
 
+def poll_address(device, command=run):
+    output = command("/sbin/ifconfig", "-L", device)
+    if any(line.strip().startswith("nd6 options=") and "IFDISABLED" in line for line in output.splitlines()):
+        # Core can disable IPv6 while rebuilding an IPv4 GRE after a parent reconfigure.
+        command("/sbin/ifconfig", device, "inet6", "-ifdisabled", "auto_linklocal")
+        return None  # Recheck address usability after duplicate address detection.
+    return active_address(output)
+
+
 def monitor_source(gateway, command):
     try:
         pid = pathlib.Path(f"/var/run/dpinger_{gateway}.pid").read_text().strip()
@@ -116,7 +125,7 @@ def main():
     while True:
         try:
             try:
-                address = active_address(run("/sbin/ifconfig", "-L", settings["device"]))
+                address = poll_address(settings["device"])
             except subprocess.CalledProcessError:
                 address = None
             sync(settings, address, retry=retry)
