@@ -2,15 +2,18 @@
 
 ## Build and test
 
-Run `make package` on FreeBSD 15.1 amd64. Run `./tests/run.sh` with Python and
-PHP to test the lease observer and WAN planner. For the OPNsense-native build,
-copy `src/`, `Makefile`, `pkg-descr`, and the `+*` hooks into `net/u5g-wan`
-in a matching OPNsense plugins checkout and run `make package` there. The native
-build uses the OPNsense repository package origin.
+On FreeBSD 15.1 amd64, copy `src/`, `Makefile`, `pkg-descr`, and the `+*`
+hooks into `net/u5g-wan` in an OPNsense plugins checkout at the `26.7.10` tag.
+Run `make package` in that directory. The package appears in `work/pkg/`
+with origin `opnsense/os-u5g-wan`.
 
-CI checks both build paths. PR artifacts use `.rc.0`; main artifacts use
-`.rc.<run number>`. The artifact name includes the commit built by GitHub,
-which is the test merge commit for a pull request. Bump `PLUGIN_VERSION`
+Run `./tests/run.sh` with Python and PHP to test the lease observer and WAN
+planner.
+
+CI uses the same OPNsense build with a pinned framework commit. Pull request
+artifacts use `.rc.0` and main artifacts use `.rc.<run number>`. The artifact
+name includes the commit built by GitHub, which is the test merge commit for
+a pull request. Bump `PLUGIN_VERSION`
 after a final release so subsequent candidates sort above it.
 
 ## Runtime and firmware checks

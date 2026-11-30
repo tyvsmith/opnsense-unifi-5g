@@ -4,10 +4,4 @@ PLUGIN_COMMENT=	UniFi 5G Max WAN
 PLUGIN_WWW=	https://github.com/tyvsmith/opensense-unifi-5g-max
 PLUGIN_LICENSE=	APACHE20
 
-PLUGINSDIR?=	${.CURDIR}/../..
-.if exists(${PLUGINSDIR}/Mk/plugins.mk)
-.include "${PLUGINSDIR}/Mk/plugins.mk"
-.else
-package:
-	./build.sh
-.endif
+.include "../../Mk/plugins.mk"
