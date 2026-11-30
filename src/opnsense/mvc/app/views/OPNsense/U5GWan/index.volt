@@ -1,34 +1,119 @@
 <script>
 $(function () {
     var confirmedSetup = null;
+    var modem = $('#u5g-modem');
+    var leases = new Map();
 
-    function options(element, values, selection) {
-        var placeholder = element.data('placeholder');
-        element.empty().append($('<option>').val('').text(placeholder));
-        values.forEach(function(value) {
-            $('<option>').val(value).text(value).appendTo(element);
-        });
-        if (selection) {
-            element.val(selection);
+    // The widget otherwise handles Tab as a selection key.
+    modem.on('keydown', function (event) {
+        if (event.key === 'Tab' || event.keyCode === 9) {
+            modem.typeahead('hide');
         }
-    }
+    }).typeahead({
+        autoSelect: false,
+        minLength: 0,
+        showHintOnFocus: true,
+        source: function () {
+            var now = Date.now() / 1000;
+            return Array.from(leases.values()).filter(function (lease) {
+                return !lease.expire || lease.expire > now;
+            });
+        },
+        displayText: function (lease) {
+            return typeof lease === 'string' ? lease : [lease.address, lease.hostname, lease.hwaddr]
+                .filter(Boolean).join(' · ');
+        },
+        updater: function (lease) {
+            return lease.address;
+        }
+    }).on('input', function () {
+        modem.typeahead('lookup');
+    });
+
+    $('#u5g-parent').on('change', function () {
+        var parent = $(this).val();
+        var scopedLeases = new Map();
+        leases = scopedLeases;
+        modem.typeahead('hide');
+        if (!parent || parent === 'auto') {
+            return;
+        }
+
+        [
+            '/api/dnsmasq/leases/search/',
+            '/api/kea/leases4/search/'
+        ].forEach(function (endpoint) {
+            ajaxCall(endpoint, {selected_interfaces: [parent], selected_protocol: 'ipv4'}, function (data) {
+                if (leases !== scopedLeases) {
+                    return;
+                }
+                (data?.rows || []).forEach(function (lease) {
+                    if (lease.if_name === parent && (lease.state === undefined || lease.state === 0)) {
+                        scopedLeases.set(lease.address, lease);
+                    }
+                });
+                if (modem.is(':focus')) {
+                    modem.typeahead('lookup');
+                }
+            });
+        });
+    });
 
     function load() {
         $.getJSON('/api/u5gwan/service/get', function(data) {
-            options($('#u5g-gateway'), data.gateways, data.settings.gateway);
-            options($('#u5g-alias'), data.aliases, data.settings.alias);
-            $('#u5g-create-panel').toggle(!data.managed && !data.enabled);
+            var parents = $('#u5g-parent');
+            var selection = parents.val();
+            parents.empty().append($('<option>').val('auto').text(parents.data('automatic')));
+            Object.entries(data.parents).forEach(function(entry) {
+                $('<option>').val(entry[0]).text(entry[1] + ' (' + entry[0] + ')').appendTo(parents);
+            });
+            parents.val(Object.hasOwn(data.parents, selection) ? selection : 'auto');
+            if (parents.val() !== selection) {
+                parents.trigger('change');
+            }
+            $('#u5g-create-panel').toggle(!data.managed);
             $('#u5g-managed-panel').toggle(data.managed);
-            $('#u5g-device').text(data.device);
-            $('#u5g-repair').toggle(Boolean(data.device));
-            $('#u5g-forget').toggle(data.managed && !data.device && !data.enabled);
-            $('#u5g-retired').toggle(data.managed && !data.device);
-            $('#u5g-attachment-panel').toggle(data.enabled || Boolean(data.settings.gateway));
-            $('#u5g-enable-help').toggle(data.managed && Boolean(data.settings.gateway) && !data.gateways.length);
-            $('#u5g-enabled').prop('checked', data.enabled);
-            $('#u5g-save').prop('disabled', data.managed && !data.gateways.length && !data.enabled);
+            $('#u5g-device').text(data.device || '—');
+            $('#u5g-repair').toggle(data.enabled);
+            $('#u5g-enabled').prop('checked', data.enabled).prop('disabled', !data.device);
+            $('#u5g-diagnostics').toggle(Boolean(data.device));
+            if (data.device) {
+                diagnostics();
+            }
         });
     }
+
+    function diagnostics() {
+        var panel = $('#u5g-diagnostics');
+        var button = $('#u5g-refresh').prop('disabled', true);
+        var summary = $('#u5g-diagnostic-summary').text('');
+        var rows = $('#u5g-diagnostic-gateways').empty();
+        $.getJSON('/api/u5gwan/service/diagnostics', function(data) {
+            if (!data.available) {
+                summary.text(panel.data('unavailable'));
+                return;
+            }
+            var lease = panel.data(data.enabled ? (data.observer ? 'waiting' : 'stopped') : 'disabled');
+            if (data.address) {
+                lease = data.address + '/128';
+                if (data.lifetime !== null) {
+                    lease += ' · ' + data.lifetime + ' s';
+                }
+                lease += ' · ' + panel.data(data.aliasReady ? 'matched' : 'unmatched');
+            }
+            summary.text(data.device + ' · ' + panel.data(data.configured ? 'configured' : 'missing') + ' · ' + lease);
+            data.gateways.forEach(function(gateway) {
+                var loss = gateway.loss && gateway.loss !== '~' ? ' · ' + gateway.loss + ' ' + panel.data('loss') : '';
+                $('<li>').text(gateway.name + ' · ' + gateway.status + loss).appendTo(rows);
+            });
+        }).fail(function() {
+            summary.text(panel.data('unavailable'));
+        }).always(function() {
+            button.prop('disabled', false);
+        });
+    }
+
+    $('#u5g-refresh').on('click', diagnostics);
 
     function provision(button, endpoint, data) {
         button.prop('disabled', true);
@@ -47,6 +132,7 @@ $(function () {
     function setupInput() {
         return {
             modem: $('#u5g-modem').val().trim(),
+            parent: $('#u5g-parent').val(),
             ipv6: $('#u5g-ipv6').is(':checked') ? '1' : '0',
             nat: $('#u5g-nat').is(':checked') ? '1' : '0',
             activate: $('#u5g-activate').is(':checked') ? '1' : '0',
@@ -62,7 +148,7 @@ $(function () {
         $('#u5g-plan').hide();
     }
 
-    $('#u5g-create-panel').on('input change', 'input', function () {
+    $('#u5g-create-panel').on('input change', 'input, select', function () {
         clearPreview();
         $('#u5g-advanced-ipv6').toggle($('#u5g-ipv6').is(':checked'));
     });
@@ -117,24 +203,14 @@ $(function () {
         provision($(this), 'repair', {});
     });
 
-    $('#u5g-forget').on('click', function () {
-        provision($(this), 'forget', {});
+    $('#u5g-enabled').on('change', function () {
+        provision($(this), 'set_enabled', {enabled: this.checked ? '1' : '0'});
     });
 
-    $('#u5g-save').on('click', function () {
-        var button = $(this).prop('disabled', true);
-        ajaxCall('/api/u5gwan/service/apply', {
-            enabled: $('#u5g-enabled').is(':checked') ? '1' : '0',
-            gateway: $('#u5g-gateway').val(),
-            alias: $('#u5g-alias').val()
-        }, function(data) {
-            button.prop('disabled', false);
-            $('#u5g-result').text(data.status === 'ok' ? $('#u5g-result').data('saved') : $('#u5g-result').data('failed'));
-            load();
-        }, function() {
-            button.prop('disabled', false);
-            $('#u5g-result').text($('#u5g-result').data('failed'));
-        });
+    $('#u5g-delete').on('click', function () {
+        if (window.confirm($(this).data('confirmation'))) {
+            provision($(this), 'delete', {});
+        }
     });
 
     load();
@@ -145,8 +221,20 @@ $(function () {
     <div id="u5g-create-panel" style="display: none;">
         <table class="table table-striped">
             <tr>
+                <th><label for="u5g-parent">{{ lang._('Modem-facing interface') }}</label></th>
+                <td><select id="u5g-parent" class="form-control" data-automatic="{{ lang._('Automatic') }}">
+                    <option value="auto">{{ lang._('Automatic') }}</option>
+                </select></td>
+            </tr>
+            <tr>
                 <th><label for="u5g-modem">{{ lang._('Modem LAN IPv4 address') }}</label></th>
-                <td><input id="u5g-modem" class="form-control" type="text" inputmode="decimal"></td>
+                <td style="position: relative;">
+                    <input id="u5g-modem" class="form-control" type="text" autocomplete="off"
+                        spellcheck="false" aria-describedby="u5g-modem-help">
+                    <span id="u5g-modem-help" class="help-block">
+                        {{ lang._('Enter an IPv4 address or select an interface to search its DHCP leases by hostname, IP, or MAC.') }}
+                    </span>
+                </td>
             </tr>
             <tr>
                 <th><label for="u5g-ipv6">{{ lang._('Provision IPv6') }}</label></th>
@@ -158,9 +246,9 @@ $(function () {
                     {{ lang._('OPNsense can generate IPv4 NAT automatically. Plugin-managed IPv6 NAT requires Hybrid or Manual mode.') }}</td>
             </tr>
             <tr>
-                <th><label for="u5g-activate">{{ lang._('Enable gateways during setup') }}</label></th>
+                <th><label for="u5g-activate">{{ lang._('Enable WAN during setup') }}</label></th>
                 <td><input id="u5g-activate" type="checkbox">
-                    {{ lang._('Starts the IPv6 lease when selected. Enabled gateways can participate in OPNsense route selection.') }}</td>
+                    {{ lang._('Enabled gateways can participate in OPNsense route selection.') }}</td>
             </tr>
         </table>
         <details>
@@ -206,33 +294,26 @@ $(function () {
     </div>
     <div id="u5g-managed-panel" style="display: none;">
         <p>{{ lang._('Managed GRE device') }} <strong id="u5g-device"></strong></p>
-        <p>{{ lang._('Enable the 5G gateways and select how traffic uses them under System → Gateways.') }}</p>
+        <p>
+            <label><input type="checkbox" id="u5g-enabled"> {{ lang._('Enable 5G WAN') }}</label>
+        </p>
         <button id="u5g-repair" type="button" class="btn btn-default">{{ lang._('Reconcile WAN') }}</button>
-        <p id="u5g-retired">{{ lang._('The native GRE was deleted. Disable the lease service before clearing the saved setup.') }}</p>
-        <button id="u5g-forget" type="button" class="btn btn-default">{{ lang._('Clear retired setup') }}</button>
+        <button id="u5g-delete" type="button" class="btn btn-danger"
+                data-confirmation="{{ lang._('Delete the managed GRE, interface, gateways, lease alias, and outbound NAT rules?') }}">
+            {{ lang._('Delete WAN setup') }}
+        </button>
     </div>
-    <p id="u5g-provision-result" role="status" data-saved="{{ lang._('5G WAN configuration applied') }}"
+    <p id="u5g-provision-result" role="status" style="white-space: pre-line;" data-saved="{{ lang._('5G WAN configuration applied') }}"
        data-failed="{{ lang._('Unable to configure the 5G WAN. Check the system log.') }}"></p>
 </div>
-<div id="u5g-attachment-panel" class="content-box" style="display: none;">
-    <p id="u5g-enable-help" style="display: none;">{{ lang._('Enable the monitored IPv6 gateway in System → Gateways before starting the lease service.') }}</p>
-    <table class="table table-striped">
-        <tr>
-            <th><label for="u5g-enabled">{{ lang._('Enable IPv6 lease service') }}</label></th>
-            <td><input type="checkbox" id="u5g-enabled"></td>
-        </tr>
-        <tr>
-            <th><label for="u5g-gateway">{{ lang._('GRE IPv6 gateway') }}</label></th>
-            <td><select id="u5g-gateway" class="form-control" data-placeholder="{{ lang._('Select a GRE gateway') }}"></select></td>
-        </tr>
-        <tr>
-            <th><label for="u5g-alias">{{ lang._('External NAT alias') }}</label></th>
-            <td><select id="u5g-alias" class="form-control" data-placeholder="{{ lang._('Select an External alias') }}"></select></td>
-        </tr>
-    </table>
-    <div class="col-md-12">
-        <button type="button" id="u5g-save" class="btn btn-primary">{{ lang._('Apply') }}</button>
-        <span id="u5g-result" role="status" data-saved="{{ lang._('Settings applied') }}"
-              data-failed="{{ lang._('Unable to apply settings. Check the GRE gateway and system log.') }}"></span>
-    </div>
+<div id="u5g-diagnostics" class="content-box" style="display: none;"
+     data-configured="{{ lang._('GRE configured') }}" data-missing="{{ lang._('GRE unavailable') }}"
+     data-disabled="{{ lang._('IPv6 lease disabled') }}" data-stopped="{{ lang._('IPv6 lease service is stopped') }}"
+     data-waiting="{{ lang._('Waiting for a usable IPv6 lease') }}"
+     data-matched="{{ lang._('NAT alias matches') }}" data-unmatched="{{ lang._('NAT alias is not synchronized') }}"
+     data-unavailable="{{ lang._('Status unavailable. Check the system log.') }}"
+     data-loss="{{ lang._('loss') }}">
+    <p id="u5g-diagnostic-summary" role="status"></p>
+    <ul id="u5g-diagnostic-gateways"></ul>
+    <button id="u5g-refresh" class="btn btn-default" type="button">{{ lang._('Refresh status') }}</button>
 </div>

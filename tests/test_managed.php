@@ -75,4 +75,22 @@ try {
     throw new RuntimeException('Accepted the same name twice for dual stack');
 } catch (InvalidArgumentException) {
 }
-echo "Managed WAN plan checks passed\n";
+$checkReferences = new ReflectionMethod(ManagedWan::class, 'checkReferences');
+$config = new SimpleXMLElement('<opnsense>
+    <interfaces><opt9><if>gre0</if><gateway>MY_5G</gateway></opt9></interfaces>
+    <gateways><gateway_item uuid="owned"><name>MY_5G</name></gateway_item></gateways>
+    <OPNsense><U5GWan><gateway>MY_5G</gateway></U5GWan></OPNsense>
+    <filter><rule><descr>Uses opt9</descr><interface>opt90</interface></rule></filter>
+</opnsense>');
+$checkReferences->invoke(null, $config, ['gre0', 'opt9', 'MY_5G'], ['owned'], 'opt9');
+
+$config->gateways->addChild('gateway_group')->addChild('item', 'MY_5G|2');
+$config->filter->rule->interface = 'wan,!opt9';
+try {
+    $checkReferences->invoke(null, $config, ['gre0', 'opt9', 'MY_5G'], ['owned'], 'opt9');
+    throw new RuntimeException('Deletion accepted a gateway group and firewall rule reference');
+} catch (InvalidArgumentException $e) {
+    expect(str_contains($e->getMessage(), 'MY_5G') && str_contains($e->getMessage(), 'opt9'),
+        'Report both the gateway group and the interface reference');
+}
+echo "Managed WAN checks passed\n";

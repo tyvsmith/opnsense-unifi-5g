@@ -5,6 +5,7 @@ namespace OPNsense\U5GWan;
 
 use InvalidArgumentException;
 use OPNsense\Core\Config;
+use OPNsense\Routing\Gateways;
 use RuntimeException;
 use Throwable;
 
@@ -48,28 +49,6 @@ function render(array $attachment): void
         if (is_file($temp)) {
             unlink($temp);
         }
-    }
-}
-
-function saveSettings(bool $enabled, ?string $gateway = null, ?string $alias = null): void
-{
-    $config = Config::getInstance()->lock();
-    try {
-        $settings = new Settings();
-        $settings->enabled = $enabled ? '1' : '0';
-        if ($enabled) {
-            if ((string) $settings->managedGre !== '' &&
-                ($settings->gatewayName() !== $gateway || $settings->aliasName() !== $alias)) {
-                throw new InvalidArgumentException('Choose the IPv6 gateway and alias created for the managed WAN.');
-            }
-            $settings->gateway = $gateway;
-            $settings->alias = $alias;
-            $settings->attachment();
-        }
-        $settings->serializeToConfig();
-        $config->save();
-    } finally {
-        $config->unlock();
     }
 }
 
@@ -180,7 +159,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
 }
 
 function provision(
-    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, ?string $confirmed
+    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, string $selectedParent, ?string $confirmed
 ): array {
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
@@ -193,6 +172,9 @@ function provision(
     $config = Config::getInstance()->lock();
     try {
         $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
+        if ($selectedParent !== 'auto' && $selectedParent !== $parent) {
+            throw new InvalidArgumentException('The modem route uses a different interface. Check the modem address and routing, or choose Automatic.');
+        }
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         $plan = ManagedWan::proposal(
             $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute'
@@ -249,7 +231,8 @@ function managedTunnelIsConfigured(string $device, string $parent, array $tunnel
 {
     $details = legacy_interfaces_details($device)[$device] ?? [];
     $outer = $details['tunnel'] ?? [];
-    if (($outer['src_addr'] ?? '') !== $parent || ($outer['dest_addr'] ?? '') !== $tunnel['remote-addr']) {
+    if (!in_array('up', $details['flags'] ?? [], true) ||
+        ($outer['src_addr'] ?? '') !== $parent || ($outer['dest_addr'] ?? '') !== $tunnel['remote-addr']) {
         return false;
     }
     foreach ($details['ipv4'] ?? [] as $address) {
@@ -270,21 +253,123 @@ function reloadFilter(): void
     }
 }
 
+function diagnostics(): array
+{
+    $settings = new Settings();
+    $gateways = (new Gateways())->gatewaysIndexedByName(true);
+    $device = ManagedWan::device();
+    if (!preg_match('/^gre[0-9]+$/D', $device)) {
+        return ['available' => false];
+    }
+
+    $details = legacy_interfaces_details($device)[$device] ?? [];
+    $enabled = $settings->leaseEnabled();
+    $observer = $enabled && running();
+    $lease = [];
+    if ($observer && !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
+        foreach ($details['ipv6'] ?? [] as $address) {
+            if ($address['subnetbits'] === 128 && empty($address['tentative']) && empty($address['deprecated']) &&
+                empty($address['detached']) && preg_match('/^[23]/', $address['ipaddr']) &&
+                filter_var($address['ipaddr'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE)) {
+                $lease[] = $address;
+            }
+        }
+    }
+    $address = count($lease) === 1 ? $lease[0]['ipaddr'] : '';
+    $lifetime = $address !== '' && ctype_digit((string) $lease[0]['vltime']) ? (int) $lease[0]['vltime'] : null;
+    $alias = $settings->aliasName();
+    $aliasReady = null;
+    if ($address !== '' && $alias !== '') {
+        exec('/sbin/pfctl -t ' . escapeshellarg($alias) . ' -T show 2>/dev/null', $entries, $code);
+        $entry = trim($entries[0] ?? '');
+        $aliasReady = $code === 0 && count($entries) === 1 &&
+            in_array($entry, [$address, "$address/128"], true);
+    }
+
+    $status = return_gateways_status();
+    $monitors = [];
+    foreach ($gateways as $name => $gateway) {
+        if (($gateway['if'] ?? '') === $device && empty($gateway['virtual'])) {
+            $monitors[] = [
+                'name' => $name,
+                'status' => match (true) {
+                    !empty($gateway['disabled']) => gettext('Disabled'),
+                    !empty($gateway['monitor_disable']) => gettext('Monitoring disabled'),
+                    default => match ($status[$name]['status'] ?? '') {
+                        'none' => gettext('Online'),
+                        'down' => gettext('Offline'),
+                        'force_down' => gettext('Offline (forced)'),
+                        'delay' => gettext('High latency'),
+                        'loss' => gettext('Packet loss'),
+                        'delay+loss' => gettext('High latency and packet loss'),
+                        default => gettext('Pending'),
+                    },
+                },
+                'loss' => $status[$name]['loss'] ?? '',
+            ];
+        }
+    }
+    return [
+        'available' => true, 'device' => $device,
+        'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
+        'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
+        'aliasReady' => $aliasReady, 'gateways' => $monitors,
+    ];
+}
+
+function changeManagedWan(?bool $enabled, array $current): void
+{
+    $config = Config::getInstance();
+    if ($enabled === null) {
+        $config->lock();
+        try {
+            ManagedWan::change(null, checkOnly: true);
+        } finally {
+            $config->unlock();
+        }
+    }
+    if (!$enabled) {
+        reconcile($current, []);
+    }
+
+    $config->lock();
+    try {
+        $device = ManagedWan::change($enabled);
+        $config->save();
+    } finally {
+        $config->unlock();
+    }
+
+    $GLOBALS['config'] = parse_config();
+    if (!$enabled && preg_match('/^gre[0-9]+$/D', $device) &&
+        isset(legacy_interfaces_details($device)[$device])) {
+        if ($enabled === null) {
+            legacy_interface_destroy($device);
+        } else {
+            run("/sbin/ifconfig $device down");
+        }
+    }
+}
+
 function main(array $args): int
 {
     $action = $args[0] ?? null;
+    if ($action === 'diagnostics' && count($args) === 1) {
+        echo json_encode(diagnostics(), JSON_THROW_ON_ERROR) . PHP_EOL;
+        return 0;
+    }
     if ($action === 'status' && count($args) === 1) {
-        echo (string) (new Settings())->enabled === '1' ? "Enabled\n" : "Disabled\n";
+        echo ManagedWan::enabled() ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
     }
     $provision = in_array($action, ['preview', 'create'], true);
-    if ($provision && (count($args) !== ($action === 'create' ? 10 : 9) ||
+    if ($provision && (count($args) !== ($action === 'create' ? 11 : 10) ||
         array_diff(array_slice($args, 2, 3), ['0', '1']))) {
         throw new InvalidArgumentException('Invalid arguments for 5G WAN setup.');
     }
-    if (!$provision && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'forget-managed'], true) ||
-        ($action === 'enable' ? count($args) !== 3 : count($args) !== 1))) {
-        throw new InvalidArgumentException('Usage: u5g-wan activate | enable GATEWAY EXTERNAL_ALIAS | disable | status');
+    if (!$provision && (!in_array($action, ['set-enabled', 'boot', 'activate', 'remove', 'apply-managed', 'delete-managed'], true) ||
+        ($action === 'set-enabled' ? count($args) !== 2 || !in_array($args[1], ['0', '1'], true) : count($args) !== 1))) {
+        throw new InvalidArgumentException('Usage: u5g-wan activate | set-enabled 0|1 | delete-managed | status');
     }
 
     // Release this lock on exec so a daemon cannot hold it after activation.
@@ -293,58 +378,41 @@ function main(array $args): int
         throw new RuntimeException('Could not lock the plugin configuration');
     }
     try {
-        $enableGateways = false;
+        $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
+        $managed = (string) (new Settings())->managedGre !== '';
+        if ($action === 'remove' && !$managed && !$current) {
+            return 0;
+        }
         if ($provision) {
-            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $confirmed] =
-                array_pad($args, 10, null);
+            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $parent, $confirmed] =
+                array_pad($args, 11, null);
             $plan = provision(
                 $modem, $ipv6 === '1', $nat === '1', $activate === '1',
-                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $confirmed
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $parent, $confirmed
             );
             if ($action === 'preview') {
                 echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;
                 return 0;
             }
-            $enableGateways = $plan['activate'];
-        }
-        if (in_array($action, ['create', 'apply-managed'], true)) {
-            // The native objects are already saved. Reconcile can retry failed live application.
-            applyManagedWan();
-        }
-        $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
-        if ($action === 'forget-managed') {
-            $config = Config::getInstance()->lock();
-            try {
-                $settings = new Settings();
-                if ($current || running()) {
-                    throw new InvalidArgumentException('Disable the lease service before clearing the saved setup.');
-                }
-                $settings->clearRetired();
-                $settings->serializeToConfig();
-                $config->save();
-            } finally {
-                $config->unlock();
+        } elseif ($action === 'set-enabled' || $action === 'delete-managed' || ($action === 'remove' && $managed)) {
+            $enabled = $action === 'delete-managed' ? null : ($args[1] ?? '0') === '1';
+            changeManagedWan($enabled, $current);
+            if (!$enabled) {
+                $current = [];
             }
-            echo "OK\n";
-            return 0;
         }
-        if ($action === 'enable') {
-            saveSettings(true, $args[1], $args[2]);
-        } elseif ($action === 'disable') {
-            saveSettings(false);
+
+        if (ManagedWan::enabled() && in_array($action, ['create', 'set-enabled', 'apply-managed'], true)) {
+            applyManagedWan();
         }
 
         if ($action === 'activate' && running()) {
             run(SERVICE . ' stop');
         }
-        if ($action === 'activate' && ManagedWan::device() !== '') {
-            // Reinstall the GRE firewall rule even when the IPv6 lease service is disabled.
-            reloadFilter();
-        }
 
         $settings = new Settings();
         $desired = [];
-        if ($action !== 'remove' && (string) $settings->enabled === '1') {
+        if ($action !== 'remove' && $settings->leaseEnabled()) {
             try {
                 $desired = $settings->attachment();
             } catch (InvalidArgumentException $error) {
@@ -354,15 +422,15 @@ function main(array $args): int
         }
         if ($current || $desired) {
             reconcile($current, $desired,
-                repair: in_array($action, ['enable', 'boot', 'activate', 'apply-managed'], true));
+                repair: in_array($action, ['set-enabled', 'boot', 'activate', 'apply-managed'], true));
         }
-        if ($enableGateways || $action === 'apply-managed') {
-            // Use the same native routing apply as System → Gateways.
+        if (in_array($action, ['create', 'set-enabled', 'delete-managed', 'apply-managed', 'remove'], true)) {
+            // Recompute routing and NAT from the saved native WAN state.
             run('/usr/local/etc/rc.routing_configure');
-        } elseif ($action === 'create') {
+        } elseif ($action === 'activate' && ManagedWan::enabled()) {
             reloadFilter();
         }
-        if (in_array($action, ['create', 'apply-managed'], true)) {
+        if (in_array($action, ['create', 'set-enabled', 'delete-managed', 'apply-managed'], true)) {
             echo "OK\n";
         }
         return 0;
@@ -374,7 +442,7 @@ function main(array $args): int
 try {
     exit(main(array_slice($argv, 1)));
 } catch (Throwable $error) {
-    if (in_array($argv[1] ?? '', ['preview', 'create', 'apply-managed', 'forget-managed'], true)) {
+    if (in_array($argv[1] ?? '', ['preview', 'create', 'apply-managed', 'set-enabled', 'delete-managed'], true)) {
         // The API needs actionable validation errors from configd's stdout.
         echo json_encode(['error' => $error->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
     } else {

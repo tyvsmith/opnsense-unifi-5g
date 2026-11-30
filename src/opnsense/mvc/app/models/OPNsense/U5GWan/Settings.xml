@@ -11,15 +11,14 @@
         <managedAlias type="TextField">
             <Mask>/^[a-f0-9-]{36}$/D</Mask>
         </managedAlias>
-        <enabled type="BooleanField">
-            <Default>0</Default>
-            <Required>Y</Required>
-        </enabled>
-        <gateway type="TextField">
-            <Mask>/^[A-Za-z][A-Za-z0-9_-]*$/D</Mask>
-        </gateway>
-        <alias type="TextField">
-            <Mask>/^[A-Za-z][A-Za-z0-9_]*$/D</Mask>
-        </alias>
+        <managedGateway4 type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedGateway4>
+        <managedNat4 type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedNat4>
+        <managedNat6 type="TextField">
+            <Mask>/^[a-f0-9-]{36}$/D</Mask>
+        </managedNat6>
     </items>
 </model>

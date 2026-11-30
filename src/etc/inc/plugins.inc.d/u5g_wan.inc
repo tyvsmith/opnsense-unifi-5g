@@ -24,7 +24,7 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
 
 function u5g_wan_services(): array
 {
-    if ((string) (new \OPNsense\U5GWan\Settings())->enabled !== '1') {
+    if (!(new \OPNsense\U5GWan\Settings())->leaseEnabled()) {
         return [];
     }
     return [[
