@@ -29,7 +29,8 @@ Run these commands in the extracted artifact directory with one package file.
    For manual entry, **Automatic** uses the direct route to the modem.
    **Interface description** defaults to `WAN_U5G` and can be edited before apply.
 2. Leave **Provision IPv6** on for dual stack, or turn it off for IPv4 only.
-   Choose whether to enable the WAN during setup and add outbound NAT.
+   Outbound NAT starts selected in Hybrid or Manual mode. Choose whether to
+   enable the WAN immediately after apply.
 3. Click **Preview 5G WAN**, review the routes and NAT, then click **Apply 5G WAN**.
    If you staged the WAN disabled, turn on **Enable 5G WAN** when ready.
 4. Configure routing or failover in OPNsense and verify from a client routed

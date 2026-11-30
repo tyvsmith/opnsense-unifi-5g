@@ -14,11 +14,16 @@ class ServiceController extends ApiControllerBase
     {
         $settings = new Settings();
         $managed = (string) $settings->managedGre !== '';
+        $config = Config::getInstance()->object();
         $parents = [];
+        $parentNetworks = [];
         if (!$managed) {
-            foreach (Config::getInstance()->object()->interfaces->children() as $name => $interface) {
-                if ((string) $interface->enable === '1' && (string) $interface->if !== '') {
+            $interfaces = json_decode((new Backend())->configdRun('interface list ifconfig'), true) ?? [];
+            foreach ($config->interfaces->children() as $name => $interface) {
+                $device = (string) $interface->if;
+                if ((string) $interface->enable === '1' && $device !== '') {
                     $parents[$name] = (string) $interface->descr ?: strtoupper($name);
+                    $parentNetworks[$name] = $interfaces[$device]['ipv4'] ?? [];
                 }
             }
         }
@@ -27,6 +32,8 @@ class ServiceController extends ApiControllerBase
             'device' => $managed ? ManagedWan::device() : '',
             'enabled' => ManagedWan::enabled(),
             'parents' => $parents,
+            'parentNetworks' => $parentNetworks,
+            'natMode' => (string) $config->nat?->outbound?->mode ?: 'automatic',
         ];
     }
 
