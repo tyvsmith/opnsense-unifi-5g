@@ -84,14 +84,29 @@ and saved attachment for reinstall.
 
 ## DHCPv6 client compatibility
 
-OPNsense 26.7 rejects assigning DHCPv6 directly to GRE. Its native client binds wildcard
-UDP/546, and DHCPv6 replies are still sent to destination port 546 when a request uses
-another source port. The plugin builds a private, pinned dhcpcd that enables
-`SO_REUSEADDR` only on address-specific DHCPv6 sockets. On FreeBSD this permits
-coexistence with the native wildcard listener while rejecting duplicate unicast
-binds. Before changing the pin or dropping the patch, run
-`python3 tests/test_scoped_socket.py` on FreeBSD and verify acquisition and renewal
-with both the native WAN and GRE clients active.
+Version 0.4.5 runs a private, pinned dhcpcd client that requests a delegated
+/64 over GRE. The scoped `SO_REUSEADDR` patch lets that client coexist with
+OPNsense's wildcard UDP/546 listener. Run
+`python3 tests/test_scoped_socket.py` on FreeBSD before changing the pin.
+
+### Native DHCPv6 validation
+
+On OPNsense 26.7.10, the built-in `dhcp6c` handled wired WAN and GRE from the
+same daemon. In a temporary test with a UniFi 5G Max, the modem granted a
+direct IA_NA /128 on GRE and renewed it 150 seconds later. Source-bound IPv6
+HTTPS worked on each WAN, and both system default routes stayed on wired WAN.
+
+The GRE assignment used DHCPv6 with an address request and no prefix or DNS
+request. OPNsense generated the DHCPv6 firewall rules for that assignment.
+The lab clone also reacquired its lease after native interface reconfiguration.
+When the /128 changed, the External NAT alias retained the old address and
+the GRE gateway monitor needed a restart after the new address became usable.
+
+The native backend still needs to reconcile the alias and gateway monitor on
+address changes and expiry. Validate that lifecycle, boot, package upgrade
+and rollback, and forwarded traffic after a lease change before replacing
+the packaged client. The live test used router-originated traffic and
+restored the 0.4.5 client afterward.
 
 ## License
 
