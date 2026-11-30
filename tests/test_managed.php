@@ -48,8 +48,22 @@ foreach ([
     }
 }
 
+expect(ManagedWan::interfaceDescription('', []) === 'WAN_U5G', 'Default WAN description');
+expect(
+    ManagedWan::interfaceDescription('', ['wan_u5g', 'WAN_U5G_2']) === 'WAN_U5G_3',
+    'Skip occupied interface descriptions without using the assignment ID'
+);
+expect(ManagedWan::interfaceDescription('Cellular_WAN', []) === 'Cellular_WAN', 'Keep explicit description');
+foreach (['wan_u5g', 'bad name', 'WAN-U5G', str_repeat('A', 30)] as $description) {
+    try {
+        ManagedWan::interfaceDescription($description, ['WAN_U5G']);
+        throw new RuntimeException("Accepted invalid or duplicate description: $description");
+    } catch (InvalidArgumentException) {
+    }
+}
+
 $gatewayPlan = ManagedWan::gatewayPlan(
-    'opt2', 'fe80::5efe:c000:21e', false, false,
+    'WAN_U5G_2', 'fe80::5efe:c000:21e', false, false,
     ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'invalid']], [], [], $occupied
 );
 expect(
@@ -57,10 +71,10 @@ expect(
     'Ignore IPv6 fields in IPv4-only setup and leave gateways disabled by default'
 );
 $gatewayPlan = ManagedWan::gatewayPlan(
-    'opt2', 'fe80::5efe:c000:21e', true, true,
+    'WAN_U5G_2', 'fe80::5efe:c000:21e', true, true,
     ['inet' => ['auto', 'auto'], 'inet6' => ['MY_5G_V6', '2001:4860:4860::8888']], [], ['1.1.1.1'], $occupied
 );
-expect($gatewayPlan['U5G_OPT2_V4']['monitor'] === '9.9.9.9', 'Preview finds an unused IPv4 monitor');
+expect($gatewayPlan['WAN_U5G_2_V4']['monitor'] === '9.9.9.9', 'Preview finds an unused IPv4 monitor');
 expect(
     $gatewayPlan['MY_5G_V6'] === [
         'family' => 'inet6', 'peer' => 'fe80::5efe:c000:21e', 'monitor' => '2001:4860:4860::8888', 'enabled' => true,
@@ -69,7 +83,7 @@ expect(
 );
 try {
     ManagedWan::gatewayPlan(
-        'opt2', 'fe80::5efe:c000:21e', true, true,
+        'WAN_U5G_2', 'fe80::5efe:c000:21e', true, true,
         ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'auto']], [], [], $occupied
     );
     throw new RuntimeException('Accepted the same name twice for dual stack');

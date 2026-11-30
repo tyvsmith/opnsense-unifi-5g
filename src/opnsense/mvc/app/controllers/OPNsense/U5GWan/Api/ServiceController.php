@@ -76,7 +76,12 @@ class ServiceController extends ApiControllerBase
                 return ['status' => 'failed', 'message' => gettext('Use valid OPNsense gateway names.')];
             }
         }
-        $arguments = "$modem $ipv6 $nat $activate $monitor4 $monitor6 $name4 $name6 $parent";
+        $description = trim((string) $this->request->getPost('description'));
+        if ($description !== '' && !preg_match(ManagedWan::INTERFACE_DESCRIPTION_PATTERN, $description)) {
+            return ['status' => 'failed', 'message' => gettext('Use up to 29 letters, numbers, or underscores for the interface description, starting with a letter.')];
+        }
+        $description = $description === '' ? '-' : $description;
+        $arguments = "$modem $ipv6 $nat $activate $monitor4 $monitor6 $name4 $name6 $parent $description";
         if ($preview) {
             $output = (new Backend())->configdRun("u5gwan preview $arguments");
             $plan = json_decode($output, true);

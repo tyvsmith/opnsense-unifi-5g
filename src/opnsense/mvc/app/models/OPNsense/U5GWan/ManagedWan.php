@@ -14,6 +14,7 @@ class ManagedWan
 {
     public const LOCAL = '100.127.125.129';
     public const PEER = '100.127.125.128';
+    public const INTERFACE_DESCRIPTION_PATTERN = '/^[A-Za-z][A-Za-z0-9_]{0,28}$/D';
     private const DESCRIPTION = 'UniFi 5G Max';
 
     public static function plan(
@@ -92,8 +93,28 @@ class ManagedWan
         );
     }
 
+    public static function interfaceDescription(string $description, array $existing): string
+    {
+        $taken = array_map('strtoupper', $existing);
+        if ($description !== '') {
+            if (!preg_match(self::INTERFACE_DESCRIPTION_PATTERN, $description)) {
+                throw new InvalidArgumentException('Use up to 29 letters, numbers, or underscores for the interface description, starting with a letter.');
+            }
+            if (in_array(strtoupper($description), $taken, true)) {
+                throw new InvalidArgumentException("Interface description $description already exists. Choose a distinct name.");
+            }
+            return $description;
+        }
+
+        $description = 'WAN_U5G';
+        for ($number = 2; in_array($description, $taken, true); $number++) {
+            $description = "WAN_U5G_$number";
+        }
+        return $description;
+    }
+
     public static function gatewayPlan(
-        string $interface, string $peer6, bool $ipv6, bool $activate, array $overrides,
+        string $description, string $peer6, bool $ipv6, bool $activate, array $overrides,
         array $existing, array $reserved, callable $hasHostRoute
     ): array {
         $peers = ['inet' => self::PEER];
@@ -104,7 +125,7 @@ class ManagedWan
         foreach ($peers as $family => $peer) {
             $version = $family === 'inet' ? 4 : 6;
             [$name, $monitor] = $overrides[$family];
-            $name = $name === 'auto' ? strtoupper("U5G_{$interface}_V$version") : $name;
+            $name = $name === 'auto' ? strtoupper("{$description}_V$version") : $name;
             if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
                 throw new InvalidArgumentException('Use valid OPNsense gateway names.');
             }
@@ -123,7 +144,7 @@ class ManagedWan
 
     public static function proposal(
         string $modem, string $parent, bool $ipv6, bool $nat, bool $activate, array $devices,
-        array $overrides, callable $hasHostRoute
+        array $overrides, callable $hasHostRoute, string $description = ''
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
@@ -141,6 +162,11 @@ class ManagedWan
             $modem, $parent, $ipv6, $nat, $mode,
             $tunnels, $devices, array_keys((array) $config->interfaces)
         );
+        $descriptions = [];
+        foreach ($config->interfaces->children() as $id => $assignment) {
+            $descriptions[] = (string) $assignment->descr ?: strtoupper($id);
+        }
+        $description = self::interfaceDescription($description, $descriptions);
         $parentAddress = get_interface_ip($parent);
         if (!filter_var($parentAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.');
@@ -172,13 +198,14 @@ class ManagedWan
             'modem' => $modem,
             'parent' => $parent,
             'parentAddress' => $parentAddress,
+            'description' => $description,
             'local4' => self::LOCAL . '/31',
             'ipv6' => $ipv6,
             'activate' => $activate,
             'natMode' => $mode,
             'alias' => $aliasName,
             'gateways' => self::gatewayPlan(
-                $interface, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
+                $description, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
             ),
         ];
     }
@@ -202,7 +229,9 @@ class ManagedWan
             'descr' => self::DESCRIPTION,
         ]);
         $gre->serializeToConfig();
-        self::stageAssignment($config->interfaces, $interface, $plan['device'], array_key_first($plan['gateways']));
+        self::stageAssignment(
+            $config->interfaces, $interface, $plan['device'], $plan['description'], array_key_first($plan['gateways'])
+        );
 
         // The preview loaded gateway options before the new assignment existed.
         (new InterfaceField())->resetStaticOptions();
@@ -258,12 +287,12 @@ class ManagedWan
     }
 
     private static function stageAssignment(
-        \SimpleXMLElement $interfaces, string $interface, string $device, string $gateway
+        \SimpleXMLElement $interfaces, string $interface, string $device, string $description, string $gateway
     ): void {
         // A new assignment has no pending edits. Persist its native fields without applying the shared queue.
         $assignment = $interfaces->addChild($interface);
         $assignment->if = $device;
-        $assignment->descr = "U5G_$interface";
+        $assignment->descr = $description;
         // Native automatic outbound NAT uses the gateway associated with the assignment.
         $assignment->gateway = $gateway;
         $assignment->enable = '1';

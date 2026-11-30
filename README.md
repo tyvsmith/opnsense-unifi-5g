@@ -27,13 +27,15 @@ Run these commands in the extracted artifact directory with one package file.
 1. Open **Services → UniFi 5G Max WAN**. Enter the modem's LAN IPv4 address, or
    select the **Modem-facing interface** to search its Dnsmasq or Kea leases.
    For manual entry, **Automatic** uses the direct route to the modem.
+   **Interface description** defaults to `WAN_U5G` and can be edited before apply.
 2. Leave **Provision IPv6** on for dual stack, or turn it off for IPv4 only.
    Choose whether to enable the WAN during setup and add outbound NAT.
 3. Click **Preview 5G WAN**, review the routes and NAT, then click **Apply 5G WAN**.
    If you staged the WAN disabled, turn on **Enable 5G WAN** when ready.
 4. Configure routing or failover in OPNsense and verify from a client routed
    through 5G. **Advanced gateway settings** lets you set monitor targets and
-   gateway names. Choose targets reserved for this WAN's probes.
+   gateway names. Blank names use the interface description with `_V4` or `_V6`.
+   Choose targets reserved for this WAN's probes.
 
 The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 `100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must

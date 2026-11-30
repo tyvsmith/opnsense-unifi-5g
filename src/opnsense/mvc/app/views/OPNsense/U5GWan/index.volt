@@ -133,6 +133,7 @@ $(function () {
         return {
             modem: $('#u5g-modem').val().trim(),
             parent: $('#u5g-parent').val(),
+            description: $('#u5g-description').val(),
             ipv6: $('#u5g-ipv6').is(':checked') ? '1' : '0',
             nat: $('#u5g-nat').is(':checked') ? '1' : '0',
             activate: $('#u5g-activate').is(':checked') ? '1' : '0',
@@ -170,7 +171,9 @@ $(function () {
             var plan = resp.plan;
             var summary = $('#u5g-plan');
             $('#u5g-plan-parent').text(plan.parent + ' (' + plan.parentAddress + ')');
-            $('#u5g-plan-interface').text(plan.device + ' (' + plan.interface + ', ' + plan.local4 + ')');
+            $('#u5g-plan-interface').text(
+                plan.description + ' (' + plan.interface + ', ' + plan.device + ', ' + plan.local4 + ')'
+            );
             var gatewayRows = $('#u5g-plan-gateways').empty();
             Object.entries(plan.gateways).forEach(function (entry) {
                 var gateway = entry[1];
@@ -237,6 +240,11 @@ $(function () {
                 </td>
             </tr>
             <tr>
+                <th><label for="u5g-description">{{ lang._('Interface description') }}</label></th>
+                <td><input id="u5g-description" class="form-control" type="text" maxlength="29" placeholder="WAN_U5G"
+                           pattern="[A-Za-z][A-Za-z0-9_]{0,28}" spellcheck="false"></td>
+            </tr>
+            <tr>
                 <th><label for="u5g-ipv6">{{ lang._('Provision IPv6') }}</label></th>
                 <td><input id="u5g-ipv6" type="checkbox" checked></td>
             </tr>
@@ -253,7 +261,7 @@ $(function () {
         </table>
         <details>
             <summary>{{ lang._('Advanced gateway settings') }}</summary>
-            <p>{{ lang._('Use dedicated targets. OPNsense routes each target through this WAN.') }}</p>
+            <p>{{ lang._('Blank gateway names use the interface description. Use dedicated monitor targets for this WAN.') }}</p>
             <label for="u5g-monitor4">{{ lang._('IPv4 monitor address') }}</label>
             <input id="u5g-monitor4" class="form-control" placeholder="{{ lang._('Automatic') }}">
             <label for="u5g-name4">{{ lang._('IPv4 gateway name') }}</label>

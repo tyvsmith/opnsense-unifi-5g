@@ -159,7 +159,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
 }
 
 function provision(
-    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, string $selectedParent, ?string $confirmed
+    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, string $selectedParent, string $description, ?string $confirmed
 ): array {
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
@@ -177,7 +177,8 @@ function provision(
         }
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         $plan = ManagedWan::proposal(
-            $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute'
+            $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute',
+            $description
         );
         $fingerprint = hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR));
         if ($confirmed === null) {
@@ -363,7 +364,7 @@ function main(array $args): int
         return running() ? 0 : 1;
     }
     $provision = in_array($action, ['preview', 'create'], true);
-    if ($provision && (count($args) !== ($action === 'create' ? 11 : 10) ||
+    if ($provision && (count($args) !== ($action === 'create' ? 12 : 11) ||
         array_diff(array_slice($args, 2, 3), ['0', '1']))) {
         throw new InvalidArgumentException('Invalid arguments for 5G WAN setup.');
     }
@@ -384,11 +385,12 @@ function main(array $args): int
             return 0;
         }
         if ($provision) {
-            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $parent, $confirmed] =
-                array_pad($args, 11, null);
+            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $parent, $description, $confirmed] =
+                array_pad($args, 12, null);
             $plan = provision(
                 $modem, $ipv6 === '1', $nat === '1', $activate === '1',
-                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $parent, $confirmed
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $parent,
+                $description === '-' ? '' : $description, $confirmed
             );
             if ($action === 'preview') {
                 echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;
