@@ -69,6 +69,12 @@ target. The plugin replaces or clears its entire table.
 
 ## Existing installs and rollback
 
+Export the firewall configuration and retain the previous package before upgrading.
+For an upgrade within the 0.5 series, install the new file with `pkg add`.
+To roll back within that series, run `pkg add -f ./<previous-package>.pkg` and
+verify the GRE gateways and IPv6 lease. Keep console access available when restoring
+0.5.0 because its post-install hook can fail while restarting configd.
+
 For a one-time replacement of a pre-0.5 package, save the firewall configuration
 and the old package, then uninstall the old package over SSH before installing
 0.5. Its removal hook stops the old lease client. If you used an early package
