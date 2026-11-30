@@ -5,6 +5,7 @@ namespace OPNsense\U5GWan;
 
 use InvalidArgumentException;
 use OPNsense\Core\Config;
+use OPNsense\Routing\Gateways;
 use RuntimeException;
 use Throwable;
 
@@ -180,7 +181,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
 }
 
 function provision(
-    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, ?string $confirmed
+    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, string $selectedParent, ?string $confirmed
 ): array {
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
@@ -193,6 +194,9 @@ function provision(
     $config = Config::getInstance()->lock();
     try {
         $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
+        if ($selectedParent !== 'auto' && $selectedParent !== $parent) {
+            throw new InvalidArgumentException('The modem route uses a different interface. Check the modem address and routing, or choose Automatic.');
+        }
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         $plan = ManagedWan::proposal(
             $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute'
@@ -270,15 +274,83 @@ function reloadFilter(): void
     }
 }
 
+function diagnostics(): array
+{
+    $settings = new Settings();
+    $gateways = (new Gateways())->gatewaysIndexedByName(true);
+    $device = ManagedWan::device() ?: ($gateways[$settings->gatewayName()]['if'] ?? '');
+    if (!preg_match('/^gre[0-9]+$/D', $device)) {
+        return ['available' => false];
+    }
+
+    $details = legacy_interfaces_details($device)[$device] ?? [];
+    $enabled = (string) $settings->enabled === '1';
+    $observer = $enabled && running();
+    $lease = [];
+    if ($observer && !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
+        foreach ($details['ipv6'] ?? [] as $address) {
+            if ($address['subnetbits'] === 128 && empty($address['tentative']) && empty($address['deprecated']) &&
+                empty($address['detached']) && preg_match('/^[23]/', $address['ipaddr']) &&
+                filter_var($address['ipaddr'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE)) {
+                $lease[] = $address;
+            }
+        }
+    }
+    $address = count($lease) === 1 ? $lease[0]['ipaddr'] : '';
+    $lifetime = $address !== '' && ctype_digit((string) $lease[0]['vltime']) ? (int) $lease[0]['vltime'] : null;
+    $alias = $settings->aliasName();
+    $aliasReady = null;
+    if ($address !== '' && $alias !== '') {
+        exec('/sbin/pfctl -t ' . escapeshellarg($alias) . ' -T show 2>/dev/null', $entries, $code);
+        $entry = trim($entries[0] ?? '');
+        $aliasReady = $code === 0 && count($entries) === 1 &&
+            in_array($entry, [$address, "$address/128"], true);
+    }
+
+    $status = return_gateways_status();
+    $monitors = [];
+    foreach ($gateways as $name => $gateway) {
+        if (($gateway['if'] ?? '') === $device && empty($gateway['virtual'])) {
+            $monitors[] = [
+                'name' => $name,
+                'status' => match (true) {
+                    !empty($gateway['disabled']) => gettext('Disabled'),
+                    !empty($gateway['monitor_disable']) => gettext('Monitoring disabled'),
+                    default => match ($status[$name]['status'] ?? '') {
+                        'none' => gettext('Online'),
+                        'down' => gettext('Offline'),
+                        'force_down' => gettext('Offline (forced)'),
+                        'delay' => gettext('High latency'),
+                        'loss' => gettext('Packet loss'),
+                        'delay+loss' => gettext('High latency and packet loss'),
+                        default => gettext('Pending'),
+                    },
+                },
+                'loss' => $status[$name]['loss'] ?? '',
+            ];
+        }
+    }
+    return [
+        'available' => true, 'device' => $device,
+        'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
+        'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
+        'aliasReady' => $aliasReady, 'gateways' => $monitors,
+    ];
+}
+
 function main(array $args): int
 {
     $action = $args[0] ?? null;
+    if ($action === 'diagnostics' && count($args) === 1) {
+        echo json_encode(diagnostics(), JSON_THROW_ON_ERROR) . PHP_EOL;
+        return 0;
+    }
     if ($action === 'status' && count($args) === 1) {
         echo (string) (new Settings())->enabled === '1' ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
     }
     $provision = in_array($action, ['preview', 'create'], true);
-    if ($provision && (count($args) !== ($action === 'create' ? 10 : 9) ||
+    if ($provision && (count($args) !== ($action === 'create' ? 11 : 10) ||
         array_diff(array_slice($args, 2, 3), ['0', '1']))) {
         throw new InvalidArgumentException('Invalid arguments for 5G WAN setup.');
     }
@@ -295,11 +367,11 @@ function main(array $args): int
     try {
         $enableGateways = false;
         if ($provision) {
-            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $confirmed] =
-                array_pad($args, 10, null);
+            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $parent, $confirmed] =
+                array_pad($args, 11, null);
             $plan = provision(
                 $modem, $ipv6 === '1', $nat === '1', $activate === '1',
-                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $confirmed
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $parent, $confirmed
             );
             if ($action === 'preview') {
                 echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;

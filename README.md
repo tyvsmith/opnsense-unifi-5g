@@ -1,115 +1,89 @@
-# UniFi 5G Max WAN
+# UniFi 5G Max WAN for OPNsense
 
-Activate cellular service and provision the modem for LAN-connected GRE in UniFi Network.
-Reserve its LAN IPv4 address on a network directly connected to OPNsense.
+Use a LAN-connected UniFi 5G Max as an IPv4 or dual-stack WAN. OPNsense
+controls primary WAN selection, failover, and policy routing.
+
+## Requirements
+
+- OPNsense 26.7.10 Community Edition on amd64
+- a UniFi 5G Max with active cellular service and LAN GRE provisioned in UniFi Network
+- a reserved modem LAN IPv4 address directly reachable on an assigned OPNsense interface
 
 ## Install
 
-Build on FreeBSD matching the target OPNsense ABI. The validated target is
-OPNsense 26.7.10 on FreeBSD 15.1 amd64.
+Download the package and `SHA256SUMS` from the
+[prerelease builds](https://github.com/tyvsmith/opensense-unifi-5g-max/actions/workflows/package-prerelease.yml).
+On OPNsense, verify the checksum and install the package.
 
-    ./build.sh
-    pkg add ./os-u5g-wan-0.5.1.pkg
+```sh
+sha256sum -c SHA256SUMS
+pkg add ./os-u5g-wan-*.pkg
+```
 
-The package registers the UI and resumes a saved configuration during installation.
-Run `./tests/run.sh` for the lease synchronization and WAN planning tests.
-To test the native plugin build, copy `src/`, `Makefile`, `pkg-descr`, and the
-`+*` hooks into `net/u5g-wan` in a matching OPNsense plugins checkout and run
-`make package` there. The native build uses the OPNsense repository package origin.
+Run these commands in the extracted artifact directory with one package file.
 
-GitHub Actions builds FreeBSD amd64 packages for pull requests and for each push
-to `main`. Download the package and `SHA256SUMS` from the workflow run artifacts.
-PR builds use `.rc.0`. Main builds use `.rc.<run number>` and the artifact name
-includes the commit built by GitHub (the test merge commit for pull requests).
-Bump `PLUGIN_VERSION` after a final release so the next prerelease sorts above it.
+## Set up the WAN
 
-## Add a 5G WAN
+1. Open **Services → UniFi 5G Max WAN**. Enter the modem's LAN IPv4 address.
+   Leave **Modem-facing interface** on **Automatic**, or select the assigned
+   interface that has the direct route to the modem.
+2. Leave **Provision IPv6** on for dual stack, or turn it off for IPv4 only.
+   Choose whether to enable the gateways during setup and add outbound NAT.
+3. Click **Preview 5G WAN**, review the routes and NAT, then click **Apply 5G WAN**.
+   If you staged the gateways disabled, enable them under **System → Gateways**
+   and enable the lease service on the plugin page if you want IPv6.
+4. Configure routing or failover in OPNsense and verify from a client routed
+   through 5G. **Advanced gateway settings** lets you set monitor targets and
+   gateway names. Choose targets reserved for this WAN's probes.
 
-1. Open **Services → UniFi 5G Max WAN** and enter the modem's reserved LAN IPv4 address.
-   Leave **Provision IPv6** selected for dual stack. **Advanced gateway settings**
-   overrides the gateway names and dedicated public monitor addresses. OPNsense routes
-   each monitor through the WAN it checks, so setup rejects targets used by another
-   gateway, system DNS, or a host route.
-2. Choose **Enable gateways during setup** to start both gateway monitoring and the requested
-   IPv6 lease in the same apply. Leave it unchecked to review native routing settings before
-   enabling the gateways. Enabled gateways can participate in system-wide route selection.
-3. Choose **Outbound NAT for forwarded traffic** if you want the plugin to add rules for
-   internal traffic exiting 5G. It adds IPv6 NAT in Hybrid or Manual mode and IPv4 NAT in
-   Manual mode. In Automatic and Hybrid mode, OPNsense generates IPv4 rules when the
-   gateway is enabled. The plugin preserves the global NAT mode. Use native outbound
-   rules for narrower policies.
-4. Click **Preview 5G WAN**, review the detected parent and proposed GRE, gateways, and NAT,
-   then click **Apply 5G WAN**. The plugin permits GRE from the modem to the OPNsense
-   parent address. It uses `100.127.125.129/31` on OPNsense and `100.127.125.128` on the modem.
-5. Use native OPNsense settings for the primary WAN, gateway groups, and firewall policy.
-   If you staged the gateways disabled, enable them in **System → Gateways**, then apply
-   **Enable IPv6 lease service** on the plugin page if needed. Verify the gateways and
-   test traffic from a client routed through 5G.
+The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
+`100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
+match the modem's GRE configuration and must be free in your network. A
+matching existing tunnel blocks managed setup. Users with an existing GRE can
+attach the IPv6 lease service to its monitored gateway and dedicated External
+alias.
 
-A matching existing GRE blocks creation. The plugin leaves that configuration intact.
-Use **Reconcile WAN** if setup or lease application fails. It checks the saved GRE
-and reapplies the plugin settings. OPNsense handles native GRE reconfiguration
-after a parent address change. The lease service re-enables GRE IPv6 if a parent
-interface reconfigure disables it.
+### Outbound NAT and IPv6
 
-## IPv6 behavior
+| OPNsense mode | IPv4 through 5G | IPv6 through 5G |
+| --- | --- | --- |
+| Automatic | OPNsense generates NAT | Switch to Hybrid for plugin-managed NAT66 |
+| Hybrid | OPNsense generates NAT | The plugin can add NAT66 |
+| Manual | The plugin can add IPv4 NAT | The plugin can add NAT66 |
 
-The plugin configures the GRE assignment to request a direct IA_NA /128
-through OPNsense's built-in DHCPv6 client. OPNsense generates the DHCPv6
-firewall rules. The plugin keeps the dedicated External alias and gateway
-monitor synchronized with the usable address on GRE. It discards unsolicited
-modem DNS options and requires no modem SSH credentials.
+The NAT checkbox adds rules for forwarded traffic as shown above. Use native
+rules for narrower policies. If you write your own NAT66 rule, use the
+dedicated lease alias as the translation target.
 
-On OPNsense 26.7.10, the generic Interfaces page rejects DHCPv6 on a tunnel
-assignment. Disable the plugin's IPv6 lease service before editing that
-assignment there, then re-enable the service to restore the DHCPv6 override.
-Check GRE lease acquisition and parent-interface recovery after a firmware upgrade.
+The modem-facing network and your other WAN can be IPv4-only. The IPv6 lease
+travels inside GRE. For LAN clients to use 5G IPv6, enable IPv6 forwarding in
+OPNsense and give clients IPv6 addressing and a default route, typically a ULA
+prefix with Router Advertisements. The modem provides a single WAN address
+(`/128`), with no delegated LAN prefix.
 
-If you manage your own NAT66, use the dedicated alias as the translation
-target. The plugin replaces or clears its entire table.
+## Troubleshoot
 
-## Existing installs and rollback
+- Use **Refresh status** to see the GRE device, gateway packet loss, IPv6 lease
+  lifetime, and whether the NAT alias matches. For a down gateway, check
+  cellular service and LAN GRE provisioning, then verify the monitor route.
+- If the lease stays pending, check the system log for `dhcp6c` and `u5g-wan`.
+  If the alias is out of sync, check that it is a dedicated External alias
+  and that the IPv6 gateway monitor is enabled.
+- Use **Reconcile WAN** to retry applying a saved setup. Disable the IPv6
+  lease service before editing the GRE assignment on the generic Interfaces
+  page, then re-enable it to restore the DHCPv6 override.
 
-Export the firewall configuration and retain the previous package before upgrading.
-For an upgrade within the 0.5 series, install the new file with `pkg add`.
-To roll back within that series, run `pkg add -f ./<previous-package>.pkg` and
-verify the GRE gateways and IPv6 lease. Keep console access available when restoring
-0.5.0 because its post-install hook can fail while restarting configd.
+## Upgrade, roll back, or remove
 
-For a one-time replacement of a pre-0.5 package, save the firewall configuration
-and the old package, then uninstall the old package over SSH before installing
-0.5. Its removal hook stops the old lease client. If you used an early package
-named `os-u5g-backup`, remove that package and select the GRE gateway and NAT
-alias in the UI after installation.
+Export the OPNsense configuration and keep the previous package. Upgrade with
+`pkg add ./<new-package>.pkg`. Roll back within the 0.5 series with
+`pkg add -f ./<previous-package>.pkg`. Verify the gateways, lease, and client
+traffic after a plugin or firmware update. Keep console access when rolling
+back to 0.5.0, whose install hook can fail while restarting configd.
 
-The lease address can change when switching to OPNsense's native DHCPv6 client.
-Plan for a brief interruption of cellular IPv6.
+Package removal stops the lease service and preserves the native setup for
+reinstall. To retire it, remove references in routing and firewall policy,
+delete the native rules, alias, gateways, assignment and GRE, then use
+**Clear retired setup** while the plugin is still installed.
 
-Existing attachments keep their IPv6 controls. Managed setups track their IPv6 gateway
-and alias by native identifiers. Edit monitor targets in OPNsense gateway settings.
-The default inner IPv4 endpoints must agree with the modem.
-
-Disable the IPv6 service to withdraw its address and alias contents. To retire a
-managed WAN, remove references from routing and firewall policy before deleting the
-native objects. After deleting the GRE, use **Clear retired setup** to allow a
-replacement. Package removal withdraws the lease and preserves the native objects
-and saved attachment for reinstall.
-
-## Native DHCPv6 validation
-
-On OPNsense 26.7.10, the built-in `dhcp6c` handled wired WAN and GRE from the
-same daemon. In a temporary test with a UniFi 5G Max, the modem granted a
-direct IA_NA /128 on GRE and renewed it 150 seconds later. Source-bound IPv6
-HTTPS worked on each WAN, and both system default routes stayed on wired WAN.
-
-The GRE assignment used DHCPv6 with an address request and no prefix or DNS
-request. OPNsense generated the DHCPv6 firewall rules for that assignment.
-The modem still sent DNS options, and the native lease script recorded them
-for GRE. The native backend must preserve the user's DNS policy.
-The lab clone also reacquired its lease after native interface reconfiguration.
-When the /128 changed, the External NAT alias retained the old address and
-the GRE gateway monitor needed a restart after the new address became usable.
-
-## License
-
-The plugin source is licensed under [Apache 2.0](LICENSE).
+[Build and compatibility notes](docs/development.md) · [Apache 2.0 license](LICENSE)
