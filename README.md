@@ -98,6 +98,8 @@ HTTPS worked on each WAN, and both system default routes stayed on wired WAN.
 
 The GRE assignment used DHCPv6 with an address request and no prefix or DNS
 request. OPNsense generated the DHCPv6 firewall rules for that assignment.
+The modem still sent DNS options, and the native lease script recorded them
+for GRE. The native backend must preserve the user's DNS policy.
 The lab clone also reacquired its lease after native interface reconfiguration.
 When the /128 changed, the External NAT alias retained the old address and
 the GRE gateway monitor needed a restart after the new address became usable.
