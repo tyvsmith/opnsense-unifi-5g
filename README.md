@@ -5,14 +5,17 @@ Reserve its LAN IPv4 address on a network directly connected to OPNsense.
 
 ## Install
 
-Build on FreeBSD matching the target OPNsense ABI.
+Build on FreeBSD matching the target OPNsense ABI. The validated target is
+OPNsense 26.7.10 on FreeBSD 15.1 amd64.
 
     ./build.sh
-    pkg add ./os-u5g-wan-0.5.0.pkg
+    pkg add ./os-u5g-wan-0.5.1.pkg
 
-The package activates automatically. Build and test on OPNsense 26.7.10
-before deploying to another OPNsense release. Run `./tests/run.sh` for the
-lease synchronization and WAN planning tests.
+The package registers the UI and resumes a saved configuration during installation.
+Run `./tests/run.sh` for the lease synchronization and WAN planning tests.
+To test the native plugin build, copy `src/`, `Makefile`, `pkg-descr`, and the
+`+*` hooks into `net/u5g-wan` in a matching OPNsense plugins checkout and run
+`make package` there. The native build uses the OPNsense repository package origin.
 
 ## Add a 5G WAN
 

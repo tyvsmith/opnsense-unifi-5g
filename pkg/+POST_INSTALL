@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-
-/usr/local/etc/rc.configure_plugins POST_INSTALL
-/usr/local/sbin/u5g-wan activate

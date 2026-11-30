@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 [ -z "${PKG_UPGRADE:-}" ] || exit 0
+[ -f /conf/config.xml ] || exit 0
 
 /usr/local/etc/rc.configure_plugins POST_DEINSTALL
 [ "$(/usr/local/sbin/configctl -w 15 filter reload)" = OK ]

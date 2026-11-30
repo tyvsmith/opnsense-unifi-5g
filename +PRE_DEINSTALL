@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+if [ -z "${PKG_UPGRADE:-}" ] && [ -f /conf/config.xml ]; then
+    /usr/local/sbin/u5g-wan remove
+fi
