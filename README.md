@@ -76,10 +76,10 @@ prefix with Router Advertisements. The modem provides a single WAN address
 ## Upgrade, roll back, or remove
 
 Export the OPNsense configuration and keep the previous package. Upgrade with
-`pkg add ./<new-package>.pkg`. Roll back within the 0.5 series with
-`pkg add -f ./<previous-package>.pkg`. Verify the gateways, lease, and client
-traffic after a plugin or firmware update. Keep console access when rolling
-back to 0.5.0, whose install hook can fail while restarting configd.
+`pkg add ./<new-package>.pkg`. To roll back, reinstall the previous compatible
+package with `pkg add -f ./<previous-package>.pkg` and restore the saved
+configuration if needed. Verify the gateways, lease, and client traffic after
+a plugin or firmware update.
 
 Package removal stops the lease service and preserves the native setup for
 reinstall. To retire a WAN or recreate it in another IP mode, disable the

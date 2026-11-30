@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Run `./build.sh` on FreeBSD 15.1 amd64. Run `./tests/run.sh` with Python and
+Run `make package` on FreeBSD 15.1 amd64. Run `./tests/run.sh` with Python and
 PHP to test the lease observer and WAN planner. For the OPNsense-native build,
 copy `src/`, `Makefile`, `pkg-descr`, and the `+*` hooks into `net/u5g-wan`
 in a matching OPNsense plugins checkout and run `make package` there. The native
@@ -26,11 +26,3 @@ the IPv6 disable flag if parent reconfiguration resets it.
 Before claiming support for another firmware, test package activation, native
 DHCPv6 coexistence, parent reconfiguration, lease renewal, NAT, and real forwarded
 traffic. A FreeBSD package build checks the ABI and packaging layout only.
-
-## Earlier private packages
-
-To replace a pre-0.5 package, save the configuration and previous package,
-uninstall it over SSH, then install the new package. The old removal hook
-stops the old DHCP client. For `os-u5g-backup`, select the GRE gateway and
-External alias in the new UI after installing. The new DHCPv6 client can
-receive a different address during this one-time cutover.
