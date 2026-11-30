@@ -33,6 +33,6 @@ function u5g_wan_services(): array
         'pidfile' => '/var/run/u5g-wan/supervisor.pid',
         // Use the plugin's Disable action to withdraw the address and NAT alias.
         'locked' => true,
-        'restart' => ['u5gwan restart'],
+        'configd' => ['restart' => ['u5gwan restart']],
     ]];
 }
