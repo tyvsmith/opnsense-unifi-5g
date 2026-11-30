@@ -334,11 +334,12 @@ function main(array $args): int
             saveSettings(false);
         }
 
-        if ($action === 'activate') {
-            run('/usr/sbin/service configd restart');
-            if (running()) {
-                run(SERVICE . ' stop');
-            }
+        if ($action === 'activate' && running()) {
+            run(SERVICE . ' stop');
+        }
+        if ($action === 'activate' && ManagedWan::device() !== '') {
+            // Reinstall the GRE firewall rule even when the IPv6 lease service is disabled.
+            reloadFilter();
         }
 
         $settings = new Settings();

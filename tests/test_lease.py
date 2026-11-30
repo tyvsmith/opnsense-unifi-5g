@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-path = Path(__file__).resolve().parents[1] / "rootfs/usr/local/libexec/u5g-wan/lease-event"
+path = Path(__file__).resolve().parents[1] / "src/libexec/u5g-wan/lease-event"
 loader = importlib.machinery.SourceFileLoader("lease", str(path))
 spec = importlib.util.spec_from_loader("lease", loader)
 lease = importlib.util.module_from_spec(spec)

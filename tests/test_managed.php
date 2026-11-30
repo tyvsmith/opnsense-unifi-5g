@@ -1,6 +1,6 @@
 <?php
 
-require __DIR__ . '/../rootfs/usr/local/opnsense/mvc/app/models/OPNsense/U5GWan/ManagedWan.php';
+require __DIR__ . '/../src/opnsense/mvc/app/models/OPNsense/U5GWan/ManagedWan.php';
 
 use OPNsense\U5GWan\ManagedWan;
 
