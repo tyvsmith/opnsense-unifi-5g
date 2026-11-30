@@ -1,0 +1,15 @@
+name: Prerelease package
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/build-package.yml
+    with:
+      channel: prerelease
+      candidate: ${{ github.run_number }}

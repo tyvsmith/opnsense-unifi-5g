@@ -17,6 +17,12 @@ To test the native plugin build, copy `src/`, `Makefile`, `pkg-descr`, and the
 `+*` hooks into `net/u5g-wan` in a matching OPNsense plugins checkout and run
 `make package` there. The native build uses the OPNsense repository package origin.
 
+GitHub Actions builds FreeBSD amd64 packages for pull requests and for each push
+to `main`. Download the package and `SHA256SUMS` from the workflow run artifacts.
+PR builds use `.rc.0`. Main builds use `.rc.<run number>` and the artifact name
+includes the commit built by GitHub (the test merge commit for pull requests).
+Bump `PLUGIN_VERSION` after a final release so the next prerelease sorts above it.
+
 ## Add a 5G WAN
 
 1. Open **Services → UniFi 5G Max WAN** and enter the modem's reserved LAN IPv4 address.
@@ -63,6 +69,12 @@ If you manage your own NAT66, use the dedicated alias as the translation
 target. The plugin replaces or clears its entire table.
 
 ## Existing installs and rollback
+
+Export the firewall configuration and retain the previous package before upgrading.
+For an upgrade within the 0.5 series, install the new file with `pkg add`.
+To roll back within that series, run `pkg add -f ./<previous-package>.pkg` and
+verify the GRE gateways and IPv6 lease. Keep console access available when restoring
+0.5.0 because its post-install hook can fail while restarting configd.
 
 For a one-time replacement of a pre-0.5 package, save the firewall configuration
 and the old package, then uninstall the old package over SSH before installing

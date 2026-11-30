@@ -1,0 +1,18 @@
+name: Pull request package
+
+on:
+  pull_request:
+
+concurrency:
+  group: package-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/build-package.yml
+    with:
+      channel: pr
+      candidate: '0'
