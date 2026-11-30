@@ -28,20 +28,17 @@ Run these commands in the extracted artifact directory with one package file.
    select the **Modem-facing interface** to search its Dnsmasq or Kea leases.
    For manual entry, **Automatic** uses the direct route to the modem.
 2. Leave **Provision IPv6** on for dual stack, or turn it off for IPv4 only.
-   Choose whether to enable the gateways during setup and add outbound NAT.
+   Choose whether to enable the WAN during setup and add outbound NAT.
 3. Click **Preview 5G WAN**, review the routes and NAT, then click **Apply 5G WAN**.
-   If you staged the gateways disabled, enable them under **System → Gateways**
-   and enable the lease service on the plugin page if you want IPv6.
+   If you staged the WAN disabled, turn on **Enable 5G WAN** when ready.
 4. Configure routing or failover in OPNsense and verify from a client routed
    through 5G. **Advanced gateway settings** lets you set monitor targets and
    gateway names. Choose targets reserved for this WAN's probes.
 
 The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 `100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
-match the modem's GRE configuration and must be free in your network. A
-matching existing tunnel blocks managed setup. To keep an existing GRE,
-create a monitored IPv6 gateway and dedicated External alias in OPNsense,
-then select both under **Enable IPv6 lease service**.
+match the modem's GRE configuration and must be free in your network.
+Remove a matching existing tunnel and its references before setup.
 
 ### Outbound NAT and IPv6
 
@@ -81,10 +78,14 @@ package with `pkg add -f ./<previous-package>.pkg` and restore the saved
 configuration if needed. Verify the gateways, lease, and client traffic after
 a plugin or firmware update.
 
-Package removal stops the lease service and preserves the native setup for
-reinstall. To retire a WAN or recreate it in another IP mode, disable the
-IPv6 lease service and remove references in routing and firewall policy.
-Delete the native rules, alias, gateways, assignment and GRE, then use
-**Clear retired setup** while the plugin is still installed.
+Turn off **Enable 5G WAN** to take its interface and gateways out of service
+and keep the setup. To retire it or change IP mode, choose **Delete WAN
+setup**. Delete removes the GRE, interface, gateways, lease alias, and any
+outbound NAT rules created by the plugin. Remove any references reported by
+the plugin and retry.
+
+Uninstall disables the WAN and keeps its saved setup. After reinstalling,
+turn on **Enable 5G WAN** to bring it back. For permanent removal, delete the
+WAN setup before uninstalling.
 
 [Build and compatibility notes](docs/development.md) · [Apache 2.0 license](LICENSE)

@@ -14,10 +14,8 @@ class ServiceController extends ApiControllerBase
     {
         $settings = new Settings();
         $managed = (string) $settings->managedGre !== '';
-        $gateway = $settings->gatewayName();
-        $alias = $settings->aliasName();
         $parents = [];
-        if (!$managed && (string) $settings->enabled !== '1') {
+        if (!$managed) {
             foreach (Config::getInstance()->object()->interfaces->children() as $name => $interface) {
                 if ((string) $interface->enable === '1' && (string) $interface->if !== '') {
                     $parents[$name] = (string) $interface->descr ?: strtoupper($name);
@@ -27,15 +25,8 @@ class ServiceController extends ApiControllerBase
         return [
             'managed' => $managed,
             'device' => $managed ? ManagedWan::device() : '',
-            'enabled' => (string) $settings->enabled === '1',
+            'enabled' => ManagedWan::enabled(),
             'parents' => $parents,
-            'gateways' => $managed ? array_values(array_intersect(
-                [$gateway], array_keys($settings->eligibleGateways())
-            )) : array_keys($settings->eligibleGateways()),
-            'aliases' => $managed ? array_values(array_intersect(
-                [$alias], $settings->eligibleAliases()
-            )) : $settings->eligibleAliases(),
-            'settings' => ['gateway' => $gateway, 'alias' => $alias],
         ];
     }
 
@@ -104,9 +95,9 @@ class ServiceController extends ApiControllerBase
         return $this->request->isPost() ? $this->applyManaged('u5gwan apply-managed') : ['status' => 'failed'];
     }
 
-    public function forgetAction(): array
+    public function deleteAction(): array
     {
-        return $this->request->isPost() ? $this->applyManaged('u5gwan forget-managed') : ['status' => 'failed'];
+        return $this->request->isPost() ? $this->applyManaged('u5gwan delete-managed') : ['status' => 'failed'];
     }
 
     private function applyManaged(string $command): array
@@ -118,26 +109,10 @@ class ServiceController extends ApiControllerBase
         return ['status' => 'failed', 'message' => json_decode($result, true)['error'] ?? ''];
     }
 
-    public function applyAction(): array
+    public function setEnabledAction(): array
     {
-        if (!$this->request->isPost()) {
-            return ['status' => 'failed'];
-        }
-        $backend = new Backend();
-        $enabled = $this->request->getPost('enabled');
-        if ($enabled === '1') {
-            $gateway = (string) $this->request->getPost('gateway', null, '');
-            $alias = (string) $this->request->getPost('alias', null, '');
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]*$/D', $gateway) ||
-                !preg_match('/^[A-Za-z][A-Za-z0-9_]*$/D', $alias)) {
-                return ['status' => 'failed'];
-            }
-            $result = $backend->configdRun("u5gwan enable $gateway $alias");
-        } elseif ($enabled === '0') {
-            $result = $backend->configdRun('u5gwan disable');
-        } else {
-            return ['status' => 'failed'];
-        }
-        return ['status' => trim($result) === 'OK' ? 'ok' : 'failed'];
+        $enabled = (string) $this->request->getPost('enabled');
+        return $this->request->isPost() && in_array($enabled, ['0', '1'], true) ?
+            $this->applyManaged("u5gwan set-enabled $enabled") : ['status' => 'failed'];
     }
 }

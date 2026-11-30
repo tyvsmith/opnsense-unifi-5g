@@ -127,8 +127,8 @@ class ManagedWan
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
-        if ((string) $settings->managedGre !== '' || (string) $settings->enabled === '1') {
-            throw new InvalidArgumentException('A 5G attachment already exists. Review it before creating a managed WAN.');
+        if ((string) $settings->managedGre !== '') {
+            throw new InvalidArgumentException('A managed 5G WAN already exists.');
         }
 
         $gre = new Gre();
@@ -207,7 +207,6 @@ class ManagedWan
         // The preview loaded gateway options before the new assignment existed.
         (new InterfaceField())->resetStaticOptions();
         $gateways = new Gateways();
-        $gateway6 = '';
         foreach ($plan['gateways'] as $name => $gateway) {
             $family = $gateway['family'];
             $item = $gateways->gateway_item->Add();
@@ -217,10 +216,8 @@ class ManagedWan
                 'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
                 'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
             ]);
-            if ($family === 'inet6') {
-                $gateway6 = $name;
-                $settings->managedGateway = (string) $item->getAttribute('uuid');
-            }
+            $slot = $family === 'inet6' ? 'managedGateway' : 'managedGateway4';
+            $settings->$slot = (string) $item->getAttribute('uuid');
         }
         $gateways->serializeToConfig();
 
@@ -231,9 +228,6 @@ class ManagedWan
                 'name' => $aliasName, 'type' => 'external', 'enabled' => '1', 'description' => self::DESCRIPTION,
             ]);
             $aliases->serializeToConfig();
-            $settings->enabled = $plan['activate'] ? '1' : '0';
-            $settings->gateway = $gateway6;
-            $settings->alias = $aliasName;
             $settings->managedAlias = (string) $alias->getAttribute('uuid');
         }
         if ($plan['nat4'] || $plan['nat6']) {
@@ -241,15 +235,23 @@ class ManagedWan
             $filter = new Filter();
             foreach (['inet' => 'nat4', 'inet6' => 'nat6'] as $family => $flag) {
                 if ($plan[$flag]) {
-                    $filter->snatrules->rule->Add()->setNodes([
+                    $rule = $filter->snatrules->rule->Add();
+                    $rule->setNodes([
+                        'enabled' => $plan['activate'] ? '1' : '0',
                         'interface' => $interface, 'ipprotocol' => $family,
                         'source_net' => '(self)', 'source_not' => '1',
                         'target' => $family === 'inet6' ? $aliasName : '',
                         'description' => self::DESCRIPTION,
                     ]);
+                    $slot = $family === 'inet6' ? 'managedNat6' : 'managedNat4';
+                    $settings->$slot = (string) $rule->getAttribute('uuid');
                 }
             }
             $filter->serializeToConfig();
+        }
+        if (!$plan['activate']) {
+            // Native model fields only accept enabled assignments while building the objects.
+            unset($config->interfaces->$interface->enable);
         }
         $settings->managedGre = (string) $tunnel->getAttribute('uuid');
         $settings->serializeToConfig();
@@ -277,14 +279,199 @@ class ManagedWan
         return self::tunnel()['greif'] ?? '';
     }
 
-    public static function enabledAssignment(string $device): ?string
+    public static function assignment(string $device): ?string
     {
-        foreach (Config::getInstance()->object()->interfaces->children() as $name => $assignment) {
-            if ((string) $assignment->if === $device && (string) $assignment->enable === '1') {
-                return $name;
+        if ($device !== '') {
+            foreach (Config::getInstance()->object()->interfaces->children() as $name => $assignment) {
+                if ((string) $assignment->if === $device) {
+                    return $name;
+                }
             }
         }
         return null;
+    }
+
+    public static function enabled(): bool
+    {
+        $interface = self::enabledAssignment(self::device());
+        if ($interface === null) {
+            return false;
+        }
+        $config = Config::getInstance()->object();
+        if (isset($config->OPNsense->U5GWan->enabled)) {
+            $name = (string) $config->interfaces->$interface->gateway;
+            return isset((new Gateways())->gatewaysIndexedByName()[$name]);
+        }
+        return true;
+    }
+
+    public static function enabledAssignment(string $device): ?string
+    {
+        $interface = self::assignment($device);
+        return $interface !== null &&
+            isset(Config::getInstance()->object()->interfaces->$interface->enable) ? $interface : null;
+    }
+
+    /**
+     * Stage a lifecycle change under the caller's config lock. Return the
+     * device name for applying the change to the running system.
+     */
+    public static function change(?bool $enabled, bool $checkOnly = false): string
+    {
+        $config = Config::getInstance()->object();
+        $settings = new Settings();
+        $greId = (string) $settings->managedGre;
+        $gre = new Gre();
+        $device = (string) ($gre->getNodeByReference("gre.$greId")?->greif ?? '');
+        $interface = self::assignment($device);
+        if ($greId === '') {
+            throw new InvalidArgumentException('There is no managed 5G WAN.');
+        }
+        if ($enabled === true && $interface === null) {
+            throw new InvalidArgumentException('The managed GRE or interface assignment is missing. Delete the saved setup before recreating it.');
+        }
+
+        $gateways = new Gateways();
+        $aliases = new Alias();
+        $filter = new Filter();
+        $objects = [
+            'managedGateway4' => [$gateways, 'gateway_item'],
+            'managedGateway' => [$gateways, 'gateway_item'],
+            'managedAlias' => [$aliases, 'aliases.alias'],
+            'managedNat4' => [$filter, 'snatrules.rule'],
+            'managedNat6' => [$filter, 'snatrules.rule'],
+        ];
+
+        // The initial managed setup already saved the GRE, IPv6 gateway and
+        // alias UUIDs. Resolve its IPv4 gateway and NAT rules from its assignment.
+        if ($interface !== null && isset($config->OPNsense->U5GWan->enabled)) {
+            $name = (string) $config->interfaces->$interface->gateway;
+            foreach ($gateways->gateway_item->iterateItems() as $id => $gateway) {
+                if ((string) $gateway->name === $name && (string) $gateway->interface === $interface &&
+                    (string) $gateway->ipprotocol === 'inet' && (string) $gateway->descr === self::DESCRIPTION) {
+                    $settings->managedGateway4 = $id;
+                }
+            }
+            foreach ($filter->snatrules->rule->iterateItems() as $id => $rule) {
+                $family = (string) $rule->ipprotocol;
+                $target = $family === 'inet6' ? $settings->aliasName() : '';
+                if ((string) $rule->interface === $interface && (string) $rule->description === self::DESCRIPTION &&
+                    (string) $rule->source_net === '(self)' && (string) $rule->source_not === '1' &&
+                    (string) $rule->target === $target && in_array($family, ['inet', 'inet6'], true)) {
+                    $field = $family === 'inet6' ? 'managedNat6' : 'managedNat4';
+                    if ((string) $settings->$field !== '') {
+                        throw new InvalidArgumentException('Multiple outbound NAT rules match the saved 5G WAN.');
+                    }
+                    $settings->$field = $id;
+                }
+            }
+        }
+
+        $owned = [$greId];
+        $names = array_filter([$interface, $device]);
+        $nodes = [];
+        foreach ($objects as $field => [$model, $path]) {
+            $id = (string) $settings->$field;
+            $node = $id !== '' ? $model->getNodeByReference("$path.$id") : null;
+            if ($node !== null) {
+                $nodes[$field] = $node;
+                $owned[] = $id;
+                if (isset($node->name)) {
+                    $names[] = (string) $node->name;
+                }
+            }
+        }
+
+        if ($enabled === null) {
+            self::checkReferences($config, $names, $owned, $interface);
+        } elseif ($enabled && (!isset($nodes['managedGateway4']) ||
+            (string) $nodes['managedGateway4']->interface !== $interface ||
+            ((string) $settings->managedGateway !== '' &&
+                (!isset($nodes['managedGateway'], $nodes['managedAlias']) ||
+                    (string) $nodes['managedGateway']->interface !== $interface)))) {
+            throw new InvalidArgumentException('A managed gateway or its lease alias is missing or reassigned.');
+        }
+        if ($checkOnly) {
+            return $device;
+        }
+
+        if ($interface !== null) {
+            if ($enabled === null) {
+                unset($config->interfaces->$interface);
+            } elseif ($enabled) {
+                $config->interfaces->$interface->enable = '1';
+            } else {
+                unset($config->interfaces->$interface->enable);
+            }
+        }
+        foreach ($nodes as $field => $node) {
+            [$model, $path] = $objects[$field];
+            if ($enabled === null) {
+                $model->getNodeByReference($path)->del((string) $settings->$field);
+            } elseif (str_starts_with($field, 'managedGateway')) {
+                $node->disabled = $enabled ? '0' : '1';
+            } elseif (str_starts_with($field, 'managedNat')) {
+                $node->enabled = $enabled ? '1' : '0';
+            }
+        }
+        if ($enabled === null) {
+            $gre->gre->del($greId);
+            $gre->serializeToConfig();
+            foreach (array_keys($objects) as $field) {
+                $settings->$field = '';
+            }
+            $settings->managedGre = '';
+            if (isset($nodes['managedAlias'])) {
+                $aliases->serializeToConfig();
+            }
+        }
+        if (isset($nodes['managedGateway4']) || isset($nodes['managedGateway'])) {
+            $gateways->serializeToConfig();
+        }
+        if (isset($nodes['managedNat4']) || isset($nodes['managedNat6'])) {
+            $filter->serializeToConfig();
+        }
+        $settings->serializeToConfig();
+        return $device;
+    }
+
+    private static function checkReferences(
+        \SimpleXMLElement $config, array $names, array $owned, ?string $interface
+    ): void {
+        // Config references can be packed into lists, including gateway tiers
+        // such as GW_NAME|1 and negated interface matches such as !opt9.
+        $references = [];
+        foreach ($config->xpath('//*[not(*)]') as $leaf) {
+            $tokens = preg_split('/[\s,|!()]+/', (string) $leaf, -1, PREG_SPLIT_NO_EMPTY);
+            $matched = array_intersect($names, $tokens);
+            if (!$matched) {
+                continue;
+            }
+            $node = dom_import_simplexml($leaf);
+            $tag = $node->tagName;
+            if (in_array($tag, ['descr', 'description'], true)) {
+                continue;
+            }
+            $path = $node->getNodePath();
+            $description = '';
+            for (; $node instanceof \DOMElement; $node = $node->parentNode) {
+                if (in_array($node->getAttribute('uuid'), $owned, true) ||
+                    ($node->tagName === $interface && $node->parentNode?->nodeName === 'interfaces') ||
+                    ($node->tagName === 'U5GWan' && $node->parentNode?->nodeName === 'OPNsense')) {
+                    continue 2;
+                }
+                if ($description === '' && $node->hasAttribute('uuid')) {
+                    $entry = simplexml_import_dom($node);
+                    $description = (string) ($entry->description ?? $entry->descr ?? $entry->name ?? '');
+                }
+            }
+            $references[] = implode(', ', $matched) . ' · ' . ($description ?: $path);
+        }
+        if ($references) {
+            throw new InvalidArgumentException(
+                "Remove these references before deleting the 5G WAN.\n" . implode("\n", array_unique($references))
+            );
+        }
     }
 
     public static function tunnel(): array
