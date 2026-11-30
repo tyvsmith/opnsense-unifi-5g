@@ -24,19 +24,22 @@ Run these commands in the extracted artifact directory with one package file.
 
 ## Set up the WAN
 
-1. Open **Services → UniFi 5G Max WAN**. Enter the modem's LAN IPv4 address, or
-   select the **Modem interface** to search its Dnsmasq or Kea leases.
-   For manual entry, **Automatic** uses the direct route to the modem.
-   **Interface name** defaults to `WAN_U5G` and can be edited before apply.
-2. Leave **Enable IPv6** on for dual stack, or turn it off for IPv4 only.
-   Outbound NAT starts selected in Hybrid or Manual mode. Choose whether to
-   enable the WAN immediately after apply.
-3. Click **Preview**, review the routes and NAT, then click **Apply**.
-   If you staged the WAN disabled, turn on **Enable WAN** when ready.
+1. Open **Services → UniFi 5G Max WAN** and enable the plugin.
+2. Click **+**, then enter the modem's LAN IPv4 address or select a matching
+   DHCP lease or reservation. The plugin finds the modem-facing interface
+   from the route to that address.
+3. Save the device and click **Apply**. IPv6 and outbound NAT default to on. **Advanced mode**
+   lets you turn either off or set interface, gateway, and monitor values.
+   Blank names use `WAN_U5G` with `_V4` or `_V6` for the gateways.
 4. Configure routing or failover in OPNsense and verify from a client routed
-   through 5G. **Advanced mode** lets you set monitor targets and
-   gateway names. Blank names use the interface description with `_V4` or `_V6`.
-   Choose targets reserved for this WAN's probes.
+   through 5G.
+
+One modem is supported per firewall. The plugin picks an unused public monitor
+address for each enabled IP family. It checks gateway monitors, host routes,
+system DNS, and enabled Unbound forwarders. The address pool comes from
+[OPNsense's public resolver table](https://docs.opnsense.org/manual/unbound.html#dns-over-tls)
+and the [AdGuard provider catalog](https://github.com/AdguardTeam/KnowledgeBaseDNS/blob/master/docs/general/dns-providers.md).
+Use the device's edit dialog to change a monitor later.
 
 The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 `100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
@@ -63,15 +66,12 @@ prefix with Router Advertisements. The modem provides a single WAN address
 
 ## Troubleshoot
 
-- Use **Refresh** to see the GRE device, gateway packet loss, IPv6 lease
-  lifetime, and whether the NAT alias matches. For a down gateway, check
-  cellular service and LAN GRE provisioning, then verify the monitor route.
-- If the lease stays pending, check the system log for `dhcp6c` and `u5g-wan`.
-  If the alias is out of sync, check that it is a dedicated External alias
-  and that the IPv6 gateway monitor is enabled.
-- Use **Reconcile** to retry applying a saved setup. Disable the IPv6
-  lease service before editing the GRE assignment on the generic Interfaces
-  page, then re-enable it to restore the DHCPv6 override.
+- Check loss under **System → Gateways → Status**. A down gateway can
+  indicate a cellular outage, a GRE provisioning issue, or a monitor
+  that does not respond to ICMP through that WAN.
+- If IPv6 stays pending, check the system log for `dhcp6c` and `u5g-wan`,
+  then check the lease alias under **Firewall → Diagnostics → Aliases**.
+- Use **Apply** to retry a saved device if setup fails during activation.
 
 ## Upgrade, roll back, or remove
 
@@ -81,13 +81,13 @@ package with `pkg add -f ./<previous-package>.pkg` and restore the saved
 configuration if needed. Verify the gateways, lease, and client traffic after
 a plugin or firmware update.
 
-Turn off **Enable WAN** to take its interface and gateways out of service
-and keep the setup. To retire it or change IP mode, choose **Delete**. This
-removes the GRE, assignment, gateways, lease alias, and plugin-created NAT
-rules. Remove any references reported by the plugin and retry.
+Clear the device's **Enabled** checkbox to pause it. Disabling the plugin pauses
+the device and preserves its setting. To change the modem address or IP mode,
+select the row and use the trash icon, then add the device again.
 
-Uninstall disables the WAN and keeps its saved setup. After reinstalling,
-turn on **Enable WAN** to bring it back. For permanent removal, delete the
-WAN setup before uninstalling.
+Delete removes the managed GRE, assignment, gateways, lease alias, and
+plugin-created NAT rules. Remove any reported references and retry before
+uninstalling. If references block cleanup during package removal, the plugin
+pauses the WAN and preserves the referenced configuration.
 
 [Build and compatibility notes](docs/development.md) · [Apache 2.0 license](LICENSE)

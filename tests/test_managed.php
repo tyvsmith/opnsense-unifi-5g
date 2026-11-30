@@ -32,8 +32,19 @@ foreach ([
         expect(str_contains($e->getMessage(), $message), $e->getMessage());
     }
 }
+$available = ['1.1.1.1', '8.8.8.8', '208.67.222.222'];
+$occupied = static fn (string $address): bool => !in_array($address, $available, true) || $address === '8.8.8.8';
+expect(
+    ManagedWan::monitor(4, 'auto', ['1.1.1.1'], $occupied) === '208.67.222.222',
+    'Skip DNS and host routes and use a candidate beyond the OPNsense list'
+);
+try {
+    ManagedWan::monitor(4, 'auto', ['1.1.1.1', '208.67.222.222'], $occupied);
+    throw new RuntimeException('Accepted an automatic monitor when all targets are occupied');
+} catch (InvalidArgumentException $e) {
+    expect($e->getCode() === 4, 'Expose the IPv4 monitor field when candidates are unavailable');
+}
 $occupied = static fn (string $address): bool => $address === '8.8.8.8';
-expect(ManagedWan::monitor(4, 'auto', ['1.1.1.1'], $occupied) === '9.9.9.9', 'Skip DNS and active host routes');
 expect(ManagedWan::monitor(4, '8.8.4.4', [], $occupied) === '8.8.4.4', 'Use the requested monitor');
 foreach ([
     [6, '2001:4860:4860:0:0:0:0:8888', ['2001:4860:4860::8888']],
@@ -64,7 +75,7 @@ foreach (['wan_u5g', 'bad name', 'WAN-U5G', str_repeat('A', 30)] as $description
 
 $gatewayPlan = ManagedWan::gatewayPlan(
     'WAN_U5G_2', 'fe80::5efe:c000:21e', false, false,
-    ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'invalid']], [], [], $occupied
+    ['inet' => ['MY_5G', '1.1.1.1'], 'inet6' => ['MY_5G', 'invalid']], [], [], $occupied
 );
 expect(
     $gatewayPlan === ['MY_5G' => ['family' => 'inet', 'peer' => ManagedWan::PEER, 'monitor' => '1.1.1.1', 'enabled' => false]],
@@ -74,17 +85,17 @@ $gatewayPlan = ManagedWan::gatewayPlan(
     'WAN_U5G_2', 'fe80::5efe:c000:21e', true, true,
     ['inet' => ['auto', 'auto'], 'inet6' => ['MY_5G_V6', '2001:4860:4860::8888']], [], ['1.1.1.1'], $occupied
 );
-expect($gatewayPlan['WAN_U5G_2_V4']['monitor'] === '9.9.9.9', 'Preview finds an unused IPv4 monitor');
+expect(!in_array($gatewayPlan['WAN_U5G_2_V4']['monitor'], ['1.1.1.1', '8.8.8.8'], true), 'Find an unused IPv4 monitor');
 expect(
     $gatewayPlan['MY_5G_V6'] === [
         'family' => 'inet6', 'peer' => 'fe80::5efe:c000:21e', 'monitor' => '2001:4860:4860::8888', 'enabled' => true,
     ],
-    'Preview shows the requested IPv6 gateway and activation'
+    'The plan contains the requested IPv6 gateway and activation'
 );
 try {
     ManagedWan::gatewayPlan(
         'WAN_U5G_2', 'fe80::5efe:c000:21e', true, true,
-        ['inet' => ['MY_5G', 'auto'], 'inet6' => ['MY_5G', 'auto']], [], [], $occupied
+        ['inet' => ['MY_5G', '1.1.1.1'], 'inet6' => ['MY_5G', 'auto']], [], [], $occupied
     );
     throw new RuntimeException('Accepted the same name twice for dual stack');
 } catch (InvalidArgumentException) {
@@ -104,6 +115,7 @@ try {
     $checkReferences->invoke(null, $config, ['gre0', 'opt9', 'MY_5G'], ['owned'], 'opt9');
     throw new RuntimeException('Deletion accepted a gateway group and firewall rule reference');
 } catch (InvalidArgumentException $e) {
+    expect($e->getCode() === ManagedWan::REFERENCED, 'Identify a referenced WAN during package removal');
     expect(str_contains($e->getMessage(), 'MY_5G') && str_contains($e->getMessage(), 'opt9'),
         'Report both the gateway group and the interface reference');
 }

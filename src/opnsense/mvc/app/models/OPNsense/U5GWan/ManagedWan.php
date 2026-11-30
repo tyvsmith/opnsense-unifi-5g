@@ -9,12 +9,27 @@ use OPNsense\Firewall\Alias;
 use OPNsense\Firewall\Filter;
 use OPNsense\Interfaces\Gre;
 use OPNsense\Routing\Gateways;
+use OPNsense\Unbound\Unbound;
 
 class ManagedWan
 {
     public const LOCAL = '100.127.125.129';
     public const PEER = '100.127.125.128';
+    public const REFERENCED = 7;
     public const INTERFACE_DESCRIPTION_PATTERN = '/^[A-Za-z][A-Za-z0-9_]{0,28}$/D';
+    private const MONITORS = [
+        // https://docs.opnsense.org/manual/unbound.html#dns-over-tls
+        // https://github.com/AdguardTeam/KnowledgeBaseDNS/blob/master/docs/general/dns-providers.md
+        4 => [
+            '1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.112.112.112',
+            '208.67.222.222', '208.67.220.220', '94.140.14.14', '94.140.15.15',
+        ],
+        6 => [
+            '2606:4700:4700::1111', '2606:4700:4700::1001',
+            '2001:4860:4860::8888', '2001:4860:4860::8844', '2620:fe::fe', '2620:fe::9',
+            '2620:119:35::35', '2a10:50c0::ad1:ff', '2a10:50c0::ad2:ff',
+        ],
+    ];
     private const DESCRIPTION = 'UniFi 5G Max';
 
     public static function plan(
@@ -41,8 +56,8 @@ class ManagedWan
             }
             $devices[] = $tunnel['greif'];
         }
-        if ($nat && ($mode === 'disabled' || ($ipv6 && $mode === 'automatic'))) {
-            throw new InvalidArgumentException('Enable Hybrid or Manual outbound NAT in OPNsense, or leave outbound NAT disabled.');
+        if ($nat && ($error = self::natError($mode, $ipv6)) !== null) {
+            throw new InvalidArgumentException($error);
         }
         $index = 0;
         while (in_array("gre$index", $devices, true)) {
@@ -62,6 +77,15 @@ class ManagedWan
         ];
     }
 
+    public static function natError(string $mode, bool $ipv6): ?string
+    {
+        return match (true) {
+            $mode === 'disabled' => gettext('Outbound NAT is disabled. Change the mode under Firewall → NAT → Outbound, or clear Outbound NAT.'),
+            $ipv6 && $mode === 'automatic' => gettext('IPv6 outbound NAT requires Hybrid or Manual mode under Firewall → NAT → Outbound. Change the mode or clear Outbound NAT.'),
+            default => null,
+        };
+    }
+
     public static function validateModem(string $modem): void
     {
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
@@ -73,23 +97,22 @@ class ManagedWan
 
     public static function monitor(int $family, string $override, array $reserved, callable $hasHostRoute): string
     {
-        $defaults = $family === 4 ? ['1.1.1.1', '8.8.8.8', '9.9.9.9'] : [
-            '2606:4700:4700::1111', '2001:4860:4860::8888', '2620:fe::fe',
-        ];
+        $candidates = $override === 'auto' ? self::MONITORS[$family] : [$override];
+        shuffle($candidates);
         $flag = $family === 4 ? FILTER_FLAG_IPV4 : FILTER_FLAG_IPV6;
         if ($override !== 'auto' && (!filter_var($override, FILTER_VALIDATE_IP, $flag | FILTER_FLAG_GLOBAL_RANGE) ||
             ($family === 4 && (int) explode('.', $override)[0] >= 224) ||
             ($family === 6 && str_starts_with(strtolower($override), 'ff')))) {
-            throw new InvalidArgumentException("Enter a public IPv$family monitor address.");
+            throw new InvalidArgumentException("Enter a public IPv$family monitor address.", $family);
         }
         $reserved = array_map(static fn ($address) => @inet_pton((string) $address), $reserved);
-        foreach ($override === 'auto' ? $defaults : [$override] as $candidate) {
+        foreach ($candidates as $candidate) {
             if (!in_array(inet_pton($candidate), $reserved, true) && !$hasHostRoute($candidate)) {
                 return $candidate;
             }
         }
         throw new InvalidArgumentException(
-            "No available IPv$family monitor target. Choose an address unused by DNS, another gateway or a host route."
+            "Choose an IPv$family monitor address unused by DNS, another gateway or a host route.", $family
         );
     }
 
@@ -181,9 +204,30 @@ class ManagedWan
             }
         }
         $existing = (new Gateways())->gatewaysIndexedByName(true, true, true);
-        $reserved = array_column($existing, 'monitor');
+        $reserved = self::reservedMonitors($config, $existing);
+        return $plan + [
+            'modem' => $modem,
+            'parent' => $parent,
+            'description' => $description,
+            'ipv6' => $ipv6,
+            'activate' => $activate,
+            'alias' => $aliasName,
+            'gateways' => self::gatewayPlan(
+                $description, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
+            ),
+        ];
+    }
+
+    private static function reservedMonitors(\SimpleXMLElement $config, array $gateways): array
+    {
+        $reserved = array_column($gateways, 'monitor');
         foreach ($config->system->dnsserver as $server) {
             $reserved[] = (string) $server;
+        }
+        foreach ((new Unbound())->dots->dot->iterateItems() as $forwarder) {
+            if ((string) $forwarder->enabled === '1') {
+                $reserved[] = (string) $forwarder->server;
+            }
         }
         foreach ($config->staticroutes->route as $route) {
             $network = (string) $route->network;
@@ -194,20 +238,30 @@ class ManagedWan
         if (preg_match_all('/^\s*nameserver\s+(\S+)/m', @file_get_contents('/etc/resolv.conf') ?: '', $matches)) {
             $reserved = array_merge($reserved, $matches[1]);
         }
-        return $plan + [
-            'modem' => $modem,
-            'parent' => $parent,
-            'parentAddress' => $parentAddress,
-            'description' => $description,
-            'local4' => self::LOCAL . '/31',
-            'ipv6' => $ipv6,
-            'activate' => $activate,
-            'natMode' => $mode,
-            'alias' => $aliasName,
-            'gateways' => self::gatewayPlan(
-                $description, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
-            ),
-        ];
+        return $reserved;
+    }
+
+    public static function updateMonitors(array $targets, callable $hasHostRoute): void
+    {
+        $config = Config::getInstance()->object();
+        $settings = new Settings();
+        $gateways = new Gateways();
+        $existing = $gateways->gatewaysIndexedByName(true, true, true);
+        foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
+            $id = (string) $settings->$field;
+            if ($id === '' || $targets[$family] === '-') {
+                continue;
+            }
+            $gateway = $gateways->getNodeByReference("gateway_item.$id");
+            if ($gateway === null || (string) $gateway->interface !== self::assignment(self::device())) {
+                throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
+            }
+            if (@inet_pton((string) $gateway->monitor) === @inet_pton($targets[$family]) && $targets[$family] !== 'auto') {
+                continue;
+            }
+            $gateway->monitor = self::monitor($family, $targets[$family], self::reservedMonitors($config, $existing), $hasHostRoute);
+        }
+        $gateways->serializeToConfig();
     }
 
     public static function stage(array $plan): void
@@ -241,7 +295,7 @@ class ManagedWan
             $item = $gateways->gateway_item->Add();
             $item->setNodes([
                 'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-                'ipprotocol' => $family, 'gateway' => $gateway['peer'], 'priority' => '255',
+                'ipprotocol' => $family, 'gateway' => $gateway['peer'],
                 'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
                 'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
                 // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
@@ -284,6 +338,7 @@ class ManagedWan
             // Native model fields only accept enabled assignments while building the objects.
             unset($config->interfaces->$interface->enable);
         }
+        $settings->deviceEnabled = '1';
         $settings->managedGre = (string) $tunnel->getAttribute('uuid');
         $settings->serializeToConfig();
     }
@@ -320,6 +375,19 @@ class ManagedWan
             }
         }
         return null;
+    }
+
+    public static function serviceEnabled(): bool
+    {
+        $config = Config::getInstance()->object()->OPNsense->U5GWan;
+        return isset($config->serviceEnabled) ? (string) $config->serviceEnabled === '1' :
+            (string) (new Settings())->managedGre !== '';
+    }
+
+    public static function deviceEnabled(): bool
+    {
+        $config = Config::getInstance()->object()->OPNsense->U5GWan;
+        return isset($config->deviceEnabled) ? (string) $config->deviceEnabled === '1' : self::enabled();
     }
 
     public static function enabled(): bool
@@ -452,6 +520,7 @@ class ManagedWan
                 $settings->$field = '';
             }
             $settings->managedGre = '';
+            $settings->deviceEnabled = '';
             if (isset($nodes['managedAlias'])) {
                 $aliases->serializeToConfig();
             }
@@ -500,7 +569,8 @@ class ManagedWan
         }
         if ($references) {
             throw new InvalidArgumentException(
-                "Remove these references before deleting the 5G WAN.\n" . implode("\n", array_unique($references))
+                "Remove these references before deleting the 5G WAN.\n" . implode("\n", array_unique($references)),
+                self::REFERENCED
             );
         }
     }

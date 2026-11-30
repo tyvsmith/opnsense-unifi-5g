@@ -1,425 +1,343 @@
 <script>
 $(function () {
-    var confirmedSetup = null;
-    var modem = $('#u5g-modem').attr({autocomplete: 'off', spellcheck: 'false'});
-    $('#u5g-description').attr({maxlength: 29, spellcheck: 'false'});
-    $('#u5g-name4, #u5g-name6').attr('maxlength', 32);
-    $('#u5g-ipv6').prop('checked', true);
-    var leases = new Map();
-    var parentNetworks = {};
-    var natChoice = true;
+    const endpoint = '/api/u5gwan/service/';
+    const dialog = $('#u5g-device-dialog');
+    const form = $('#frm_u5g-device-dialog');
+    const field = name => $('#u5g-' + name);
+    const page = $('#u5g-settings');
+    const status = $('#u5g-result');
+    const modalError = $('#u5g-dialog-error');
+    const save = $('#btn_u5g-device-dialog_save');
+    const advanced = $('#show_advanced_u5g-device-dialog');
+    let settings = {};
+    let editing = false;
+    let pending = false;
+    let suggestions = [];
 
-    function ipv4Number(address) {
-        var parts = String(address).split('.');
-        if (parts.length !== 4 || parts.some(function (part) {
-            return !/^\d{1,3}$/.test(part) || Number(part) > 255;
-        })) {
-            return null;
-        }
-        return parts.reduce(function (value, part) {
-            return value * 256 + Number(part);
-        }, 0);
+    function notify(target, message) {
+        target.text(message || '').toggleClass('hidden', !message);
     }
 
-    function onParentNetwork(address, parent) {
-        var ip = ipv4Number(address);
-        return ip !== null && (parentNetworks[parent] || []).some(function (network) {
-            var local = ipv4Number(network.ipaddr);
-            var hostSpace = 2 ** (32 - Number(network.subnetbits));
-            return local !== null && Math.floor(ip / hostSpace) === Math.floor(local / hostSpace);
+    function controls() {
+        const row = settings.row;
+        field('service').prop('checked', Boolean(settings.enabled));
+        $('#u5g-devices').toggleClass('hidden', !settings.enabled && !row);
+        $('#u5g-device-row').toggleClass('hidden', !row);
+        $('#u5g-empty').toggleClass('hidden', Boolean(row));
+        field('add').prop('disabled', pending || !settings.enabled || Boolean(row));
+        field('delete').prop('disabled', pending || !row || !field('select').is(':checked'));
+        field('apply').prop('disabled', pending || !settings.enabled || !row?.enabled);
+        field('service').prop('disabled', pending || !Object.hasOwn(settings, 'enabled'));
+        field('enabled').prop('disabled', pending);
+        field('edit').prop('disabled', pending);
+        if (row) {
+            field('wan').text(row.wan);
+            field('address').text(row.modem);
+            field('status').text(row.status);
+            field('enabled').prop('checked', row.enabled);
+        }
+    }
+
+    function load(done) {
+        $.getJSON(endpoint + 'get').done(function (response) {
+            settings = response;
+            if (!settings.row) {
+                field('select').prop('checked', false);
+            }
+        }).fail(function () {
+            notify(status, page.data('failed'));
+        }).always(function () {
+            pending = false;
+            controls();
+            if (done) {
+                done();
+            }
         });
     }
 
-    // The widget otherwise handles Tab as a selection key.
-    modem.on('keydown', function (event) {
-        if (event.key === 'Tab' || event.keyCode === 9) {
-            modem.typeahead('hide');
+    function request(action, data, done) {
+        pending = true;
+        controls();
+        ajaxCall(endpoint + action, data, function (response) {
+            load(function () {
+                done(response || {status: 'failed'});
+            });
+        });
+    }
+
+    function run(action, data) {
+        notify(status, '');
+        request(action, data, function (response) {
+            notify(status, response.status === 'ok' ? '' : (response.message || page.data('failed')));
+        });
+    }
+
+    function onLink(address, interfaceId) {
+        function number(value) {
+            const parts = String(value).split('.');
+            return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) < 256) ?
+                parts.reduce((sum, part) => sum * 256 + Number(part), 0) : NaN;
+        }
+        const ip = number(address);
+        const networks = interfaceId ? (settings.networks[interfaceId] || []) : Object.values(settings.networks || {}).flat();
+        return networks.some(function (network) {
+            const size = 2 ** (32 - Number(network.subnetbits));
+            return Math.floor(ip / size) === Math.floor(number(network.ipaddr) / size);
+        });
+    }
+
+    field('description').attr({maxlength: 29, spellcheck: 'false'});
+    field('name4').add(field('name6')).attr({maxlength: 32, spellcheck: 'false'});
+    // Anchor the picker outside the modal body's scroll container.
+    dialog.find('.modal-body').css('position', 'static');
+    field('modem').attr({autocomplete: 'off', spellcheck: 'false'}).css('position', 'relative').on('keydown', function (event) {
+        if (event.key === 'Tab') {
+            $(this).typeahead('hide');
         }
     }).typeahead({
+        appendTo: dialog.find('.modal-content'),
         autoSelect: false,
-        minLength: 0,
+        minLength: 1,
         showHintOnFocus: true,
         source: function (query, process) {
-            var now = Date.now() / 1000;
-            process(Array.from(leases.values()).filter(function (lease) {
-                return !lease.expire || lease.expire > now;
-            }));
+            process(editing ? [] : suggestions.filter(item => !item.expire || Number(item.expire) > Date.now() / 1000));
         },
-        displayText: function (lease) {
-            return typeof lease === 'string' ? lease : [lease.address, lease.hostname, lease.hwaddr]
-                .filter(Boolean).join(' · ');
-        },
-        updater: function (lease) {
-            return lease.address;
-        }
+        displayText: item => [item.address, item.hostname, item.hwaddr].filter(Boolean).join(' · '),
+        updater: item => item.address
     }).on('input', function () {
-        modem.typeahead('lookup');
+        $(this).typeahead('lookup');
     });
 
-    $('#u5g-parent').on('change', function () {
-        var parent = $(this).val();
-        var scopedLeases = new Map();
-        leases = scopedLeases;
-        modem.typeahead('hide');
-        if (!parent || parent === 'auto') {
+    function loadSuggestions() {
+        const found = new Map();
+        suggestions = [];
+        const input = field('modem');
+        function add(item, interfaceId) {
+            if (onLink(item.address, interfaceId) && (!item.expire || Number(item.expire) > Date.now() / 1000)) {
+                found.set(item.address, found.get(item.address) || item);
+                suggestions = [...found.values()];
+            }
+        }
+        function refresh() {
+            if (input.is(':focus') && !editing) {
+                input.typeahead('lookup');
+            }
+        }
+        ['/api/dnsmasq/leases/search/', '/api/kea/leases4/search/'].forEach(function (url) {
+            ajaxCall(url, {selected_protocol: 'ipv4', rowCount: -1}, function (response) {
+                (response.rows || []).forEach(function (lease) {
+                    if (lease.state === undefined || Number(lease.state) === 0) {
+                        add(lease, lease.if_name);
+                    }
+                });
+                refresh();
+            });
+        });
+        ajaxCall('/api/dnsmasq/settings/search_host/', {rowCount: -1}, function (response) {
+            (response.rows || []).forEach(function (host) {
+                const interfaces = String(host.interface || '').split(',');
+                String(host.ip || '').split(',').map(value => value.trim()).forEach(function (address) {
+                    if (!host.interface || interfaces.some(id => onLink(address, id))) {
+                        add({address, hostname: host.host, hwaddr: host.hwaddr});
+                    }
+                });
+            });
+            refresh();
+        });
+    }
+
+    function natError() {
+        return !editing && field('nat').is(':checked') ?
+            settings[field('ipv6').is(':checked') ? 'nat6Error' : 'nat4Error'] : '';
+    }
+
+    function dialogState() {
+        const expanded = advanced.hasClass('fa-toggle-on');
+        const ipv6 = editing ? settings.row?.ipv6 : field('ipv6').is(':checked');
+        field('monitor6').closest('tr').toggle(expanded && ipv6);
+        field('name6').closest('tr').toggle(expanded && ipv6 && !editing);
+        ['description', 'ipv6', 'nat', 'name4'].forEach(function (name) {
+            field(name).closest('tr').toggle(expanded && !editing);
+        });
+        const error = natError();
+        notify($('#u5g-nat-error'), expanded ? '' : error);
+        $('#help_block_u5g-nat').text(expanded ? error : '');
+        field('nat').toggleClass('has-error', Boolean(error));
+    }
+
+    function openDevice(edit) {
+        editing = edit;
+        form[0].reset();
+        field('modem').typeahead('hide').val(edit ? settings.row.modem : '').prop('readonly', edit);
+        suggestions = [];
+        ['ipv6', 'nat'].forEach(name => field(name).prop('checked', true));
+        ['monitor4', 'monitor6'].forEach(function (name, index) {
+            field(name).val(edit ? settings.row.gateways[index ? 6 : 4]?.monitor || '' : '');
+        });
+        notify(modalError, '');
+        clearFormValidation(form.attr('id'));
+        dialog.find('.modal-title').text(page.data(edit ? 'edit-title' : 'add-title'));
+        dialog.find('.model-header-icon').toggleClass('fa-plus', !edit).toggleClass('fa-pencil', edit);
+        if (advanced.hasClass('fa-toggle-on') !== edit) {
+            advanced.trigger('click');
+        }
+        dialogState();
+        dialog.modal('show');
+        if (!edit) {
+            loadSuggestions();
+        }
+    }
+
+    function saveDevice() {
+        if (pending) {
             return;
         }
-
-        function refreshSuggestions() {
-            if (modem.is(':focus')) {
-                modem.typeahead('lookup');
+        if (natError()) {
+            if (!advanced.hasClass('fa-toggle-on')) {
+                advanced.trigger('click');
             }
+            field('nat').focus();
+            return;
         }
-
-        [
-            '/api/dnsmasq/leases/search/',
-            '/api/kea/leases4/search/'
-        ].forEach(function (endpoint) {
-            ajaxCall(endpoint, {selected_interfaces: [parent], selected_protocol: 'ipv4'}, function (data) {
-                if (leases !== scopedLeases) {
-                    return;
-                }
-                (data?.rows || []).forEach(function (lease) {
-                    if (lease.if_name === parent && (lease.state === undefined || lease.state === 0)) {
-                        scopedLeases.set(lease.address, lease);
+        const data = {monitor4: field('monitor4').val().trim()};
+        if (editing ? settings.row.ipv6 : field('ipv6').is(':checked')) {
+            data.monitor6 = field('monitor6').val().trim();
+        }
+        if (!editing) {
+            ['modem', 'description', 'name4', 'name6'].forEach(name => data[name] = field(name).val().trim());
+            ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
+        }
+        notify(modalError, '');
+        notify(status, '');
+        clearFormValidation(form.attr('id'));
+        save.prop('disabled', true);
+        request(editing ? 'update' : 'create', data, function (response) {
+            save.prop('disabled', false);
+            if (response.status === 'ok') {
+                dialog.modal('hide');
+            } else {
+                if (response.field && response.message) {
+                    const input = field(response.field);
+                    if (input.closest('[data-advanced="true"]').length && !advanced.hasClass('fa-toggle-on')) {
+                        advanced.trigger('click');
                     }
-                });
-                refreshSuggestions();
-            });
-        });
-
-        ajaxCall('/api/dnsmasq/settings/search_host/', {}, function (data) {
-            if (leases !== scopedLeases) {
-                return;
+                    handleFormValidation(form.attr('id'), {[input.attr('id')]: response.message});
+                    input.focus();
+                } else {
+                    notify(modalError, response.message || page.data('failed'));
+                }
             }
-            (data?.rows || []).forEach(function (host) {
-                var interfaces = String(host.interface || '').split(',');
-                if (host.interface && !interfaces.includes(parent)) {
-                    return;
-                }
-                String(host.ip || '').split(',').map(function (address) {
-                    return address.trim();
-                }).forEach(function (address) {
-                    if (!scopedLeases.has(address) && onParentNetwork(address, parent)) {
-                        scopedLeases.set(address, {address: address, hostname: host.host, hwaddr: host.hwaddr});
-                    }
-                });
-            });
-            refreshSuggestions();
+        });
+    }
+
+    field('service').on('change', function () { run('setService', {enabled: this.checked ? '1' : '0'}); });
+    field('enabled').on('change', function () { run('setEnabled', {enabled: this.checked ? '1' : '0'}); });
+    field('select').on('change', controls);
+    field('add').on('click', function () { openDevice(false); });
+    field('edit').on('click', function () { openDevice(true); });
+    field('apply').on('click', function () { run('apply', {}); });
+    field('delete').on('click', function () {
+        BootstrapDialog.confirm({
+            type: BootstrapDialog.TYPE_DEFAULT,
+            title: page.data('delete-title'),
+            message: page.data('delete-message'),
+            btnCancelLabel: page.data('cancel'),
+            btnOKLabel: page.data('confirm'),
+            callback: confirmed => { if (confirmed) run('delete', {}); }
         });
     });
-
-    function load() {
-        $.getJSON('/api/u5gwan/service/get', function(data) {
-            var parents = $('#u5g-parent');
-            var selection = parents.val();
-            parentNetworks = data.parentNetworks || {};
-            var supportsNat = ['hybrid', 'advanced'].includes(data.natMode);
-            $('#u5g-nat').prop('disabled', !supportsNat).prop('checked', supportsNat && natChoice);
-            parents.empty().append($('<option>').val('auto').text(parents.data('hint')));
-            Object.entries(data.parents).forEach(function(entry) {
-                $('<option>').val(entry[0]).text(entry[1] + ' (' + entry[0] + ')').appendTo(parents);
-            });
-            parents.val(Object.hasOwn(data.parents, selection) ? selection : 'auto').selectpicker('refresh');
-            if (parents.val() !== selection) {
-                parents.trigger('change');
-            }
-            $('#u5g-create-panel').toggle(!data.managed);
-            $('#u5g-managed-panel').toggle(data.managed);
-            $('#u5g-device').text(data.device || '—');
-            $('#u5g-repair').toggle(data.enabled);
-            $('#u5g-enabled').prop('checked', data.enabled).prop('disabled', !data.device);
-            $('#u5g-diagnostics').toggle(Boolean(data.device));
-            if (data.device) {
-                diagnostics();
-            }
-        });
-    }
-
-    function diagnostics() {
-        var panel = $('#u5g-diagnostics');
-        var button = $('#u5g-refresh').prop('disabled', true);
-        var summary = $('#u5g-diagnostic-summary').text('');
-        var leaseRow = $('#u5g-lease-row').hide();
-        var aliasRow = $('#u5g-alias-row').hide();
-        var rows = $('#u5g-diagnostic-gateways').empty();
-        $.getJSON('/api/u5gwan/service/diagnostics', function(data) {
-            if (!data.available) {
-                summary.text(panel.data('unavailable'));
-                return;
-            }
-            summary.text(panel.data(data.configured ? 'configured' : 'missing'));
-            var lease = panel.data(data.enabled ? (data.observer ? 'waiting' : 'stopped') : 'disabled');
-            if (data.address) {
-                lease = data.address + '/128';
-                if (data.lifetime !== null) {
-                    lease += ' (' + data.lifetime + ' s)';
-                }
-                aliasRow.show().find('td').text(panel.data(data.aliasReady ? 'matched' : 'unmatched'));
-            }
-            leaseRow.show().find('td').text(lease);
-            data.gateways.forEach(function(gateway) {
-                $('<tr>').append($('<td>').text(gateway.name), $('<td>').text(gateway.status),
-                    $('<td>').text(gateway.loss && gateway.loss !== '~' ? gateway.loss : '—')).appendTo(rows);
-            });
-        }).fail(function() {
-            summary.text(panel.data('unavailable'));
-        }).always(function() {
-            button.prop('disabled', false);
-        });
-    }
-
-    $('#u5g-refresh').on('click', diagnostics);
-    $('#u5g-nat').on('change', function () {
-        natChoice = this.checked;
-    });
-
-    function showAdvancedFields() {
-        var advanced = $('#u5g-advanced-mode').is(':checked');
-        $('#frmU5GSetup [data-advanced="true"]').toggle(advanced);
-        $('#row_u5g-monitor6, #row_u5g-name6').toggle(advanced && $('#u5g-ipv6').is(':checked'));
-    }
-
-    $('#u5g-advanced-mode').on('change', showAdvancedFields);
-    $('#frmU5GSetup').on('submit', function (event) {
+    field('ipv6').add(field('nat')).on('change', dialogState);
+    advanced.on('click', () => setTimeout(dialogState, 0));
+    save.on('click', saveDevice);
+    form.on('submit', function (event) {
         event.preventDefault();
+        saveDevice();
     });
-    showAdvancedFields();
-
-    function provision(button, endpoint, data) {
-        button.prop('disabled', true);
-        var result = $('#u5g-provision-result');
-        ajaxCall('/api/u5gwan/service/' + endpoint, data, function (resp) {
-            button.prop('disabled', false);
-            var success = resp.status === 'ok';
-            result.text(success ? result.data('saved') : (resp.message || result.data('failed')))
-                .removeClass('hidden').toggleClass('alert-success', success).toggleClass('alert-danger', !success);
-            load();
-        }, function () {
-            button.prop('disabled', false);
-            result.text(result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
-            load();
-        });
-    }
-
-    function setupInput() {
-        return {
-            modem: $('#u5g-modem').val().trim(),
-            parent: $('#u5g-parent').val(),
-            description: $('#u5g-description').val(),
-            ipv6: $('#u5g-ipv6').is(':checked') ? '1' : '0',
-            nat: $('#u5g-nat').is(':checked') ? '1' : '0',
-            activate: $('#u5g-activate').is(':checked') ? '1' : '0',
-            monitor4: $('#u5g-monitor4').val(),
-            monitor6: $('#u5g-monitor6').val(),
-            name4: $('#u5g-name4').val(),
-            name6: $('#u5g-name6').val()
-        };
-    }
-
-    function clearPreview() {
-        confirmedSetup = null;
-        $('#u5g-plan').hide();
-    }
-
-    $('#u5g-create-panel').on('input change', 'input:not(#u5g-advanced-mode), select', function () {
-        clearPreview();
-        showAdvancedFields();
-    });
-
-    $('#u5g-preview').on('click', function () {
-        var button = $(this).prop('disabled', true);
-        var input = setupInput();
-        var result = $('#u5g-provision-result').addClass('hidden').empty();
-        clearPreview();
-        ajaxCall('/api/u5gwan/service/preview', input, function (resp) {
-            button.prop('disabled', false);
-            if (JSON.stringify(input) !== JSON.stringify(setupInput())) {
-                return;
-            }
-            if (resp.status !== 'ok') {
-                result.text(resp.message || result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
-                return;
-            }
-            var plan = resp.plan;
-            var summary = $('#u5g-plan');
-            $('#u5g-plan-parent').text(plan.parent + ' (' + plan.parentAddress + ')');
-            $('#u5g-plan-interface').text(
-                plan.description + ' (' + plan.interface + ', ' + plan.device + ', ' + plan.local4 + ')'
-            );
-            var gatewayRows = $('#u5g-plan-gateways').empty();
-            Object.entries(plan.gateways).forEach(function (entry) {
-                var gateway = entry[1];
-                var row = $('<li>').text(entry[0] + ' · ' + gateway.peer + ' · ' + gateway.monitor);
-                row.appendTo(gatewayRows);
-            });
-            $('#u5g-plan-gateway-state').text(summary.data(plan.activate ? 'active' : 'inactive'));
-            $('#u5g-plan-mode').text(summary.data(plan.natMode) || plan.natMode);
-            $('#u5g-plan-nat4').text(summary.data(plan.nat4 ? 'plugin' :
-                (['automatic', 'hybrid'].includes(plan.natMode) ? 'native' : 'unchanged')));
-            $('#u5g-plan-nat6').text(summary.data(plan.nat6 ? 'plugin' : 'unchanged'));
-            $('.u5g-plan-ipv6').toggle(plan.ipv6);
-            $('#u5g-plan-alias').text(plan.alias);
-            confirmedSetup = Object.assign({}, input, {fingerprint: resp.fingerprint});
-            summary.show();
-        }, function () {
-            button.prop('disabled', false);
-            result.text(result.data('failed')).removeClass('hidden alert-success').addClass('alert-danger');
-        });
-    });
-
-    $('#u5g-create').on('click', function () {
-        if (confirmedSetup) {
-            provision($(this), 'create', confirmedSetup);
-            clearPreview();
-        }
-    });
-
-    $('#u5g-repair').on('click', function () {
-        provision($(this), 'repair', {});
-    });
-
-    $('#u5g-enabled').on('change', function () {
-        provision($(this), 'set_enabled', {enabled: this.checked ? '1' : '0'});
-    });
-
-    $('#u5g-delete').on('click', function () {
-        var button = $(this);
-        BootstrapDialog.show({
-            type: BootstrapDialog.TYPE_DANGER,
-            title: button.text().trim(),
-            message: button.data('confirmation'),
-            buttons: [
-                {label: button.data('cancel'), action: function (dialog) { dialog.close(); }},
-                {label: button.text().trim(), cssClass: 'btn-danger', action: function (dialog) {
-                    dialog.close();
-                    provision(button, 'delete', {});
-                }}
-            ]
-        });
-    });
-
+    dialog.on('shown.bs.modal', function () { field(editing ? 'monitor4' : 'modem').focus(); });
+    dialog.on('hide.bs.modal', function () { field('modem').typeahead('hide'); });
+    dialog.find('.modal-body').prepend(modalError, $('#u5g-nat-error'));
     load();
 });
 </script>
 
-<div id="u5g-provision-result" class="alert hidden" role="status" style="white-space: pre-line;"
-     data-saved="{{ lang._('Changes applied') }}"
-     data-failed="{{ lang._('Could not apply changes. Check the system log.') }}"></div>
-
-<div id="u5g-create-panel" style="display: none;">
+<div id="u5g-settings"
+     data-failed="{{ lang._('Could not apply the 5G WAN settings.') }}"
+     data-add-title="{{ lang._('Add device') }}"
+     data-edit-title="{{ lang._('Edit device') }}"
+     data-delete-title="{{ lang._('Delete device') }}"
+     data-delete-message="{{ lang._('Delete this device and its managed interface, gateways, and NAT rules?') }}"
+     data-cancel="{{ lang._('Cancel') }}"
+     data-confirm="{{ lang._('Delete') }}">
     <div class="content-box">
-        <form id="frmU5GSetup" class="form-inline">
-            <table class="table table-striped table-condensed">
-                <colgroup><col style="width: 25%;"><col style="width: 40%;"><col></colgroup>
-                <tbody>
+        <table class="table table-striped table-condensed">
+            <tbody>
+                <tr>
+                    <td class="col-sm-4">
+                        <a id="help_for_u5g-service" class="showhelp" href="#"><i class="fa fa-info-circle"></i></a>
+                        <label for="u5g-service">{{ lang._('Enable UniFi 5G WAN') }}</label>
+                    </td>
+                    <td>
+                        <input type="checkbox" id="u5g-service" disabled>
+                        <div class="hidden" data-for="help_for_u5g-service">
+                            {{ lang._('Pauses all devices when cleared and keeps their settings.') }}
+                        </div>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <div id="u5g-devices" class="content-box hidden">
+        <div class="table-responsive">
+            <table class="table table-condensed table-hover table-striped">
+                <thead>
                     <tr>
-                        <td colspan="3">
-                            <label for="u5g-advanced-mode">
-                                <input id="u5g-advanced-mode" type="checkbox" aria-controls="u5g-setup-fields">
-                                {{ lang._('Advanced mode') }}
-                            </label>
+                        <th></th>
+                        <th>{{ lang._('Enabled') }}</th>
+                        <th>{{ lang._('WAN') }}</th>
+                        <th>{{ lang._('Modem IPv4') }}</th>
+                        <th>{{ lang._('Status') }}</th>
+                        <th>{{ lang._('Commands') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr id="u5g-empty"><td colspan="6" class="text-center text-muted">{{ lang._('No devices') }}</td></tr>
+                    <tr id="u5g-device-row" class="hidden">
+                        <td><input type="checkbox" id="u5g-select" aria-label="{{ lang._('Select device') }}"></td>
+                        <td><input type="checkbox" id="u5g-enabled" aria-label="{{ lang._('Enable device') }}"></td>
+                        <td id="u5g-wan"></td>
+                        <td id="u5g-address"></td>
+                        <td id="u5g-status"></td>
+                        <td>
+                            <button type="button" class="btn btn-xs btn-default" id="u5g-edit"
+                                    title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
+                                <i class="fa fa-fw fa-pencil"></i>
+                            </button>
                         </td>
                     </tr>
                 </tbody>
-                <tbody id="u5g-setup-fields">
-                    {% for field in setupForm['sections'][0]['children'] %}
-                        {{ partial("layout_partials/form_input_tr", field) }}
-                    {% endfor %}
-                </tbody>
-            </table>
-        </form>
-    </div>
-    <section class="grid-bottom-reserve __mt">
-        <div class="alert content-box">
-            <button id="u5g-preview" type="button" class="btn btn-primary">{{ lang._('Preview') }}</button>
-        </div>
-    </section>
-    <div id="u5g-plan" style="display: none;"
-         data-active="{{ lang._('Enabled') }}" data-inactive="{{ lang._('Disabled') }}"
-         data-automatic="{{ lang._('Automatic') }}" data-hybrid="{{ lang._('Hybrid') }}"
-         data-advanced="{{ lang._('Manual') }}" data-disabled="{{ lang._('Disabled') }}"
-         data-plugin="{{ lang._('New rule') }}"
-         data-native="{{ lang._('Automatic when enabled') }}"
-         data-unchanged="{{ lang._('Unchanged') }}">
-        <div class="content-box">
-            <table class="table table-striped table-condensed">
-                <colgroup><col style="width: 25%;"><col></colgroup>
-                <thead><tr><th colspan="2">{{ lang._('Setup preview') }}</th></tr></thead>
-                <tbody>
-                    <tr><th scope="row">{{ lang._('Modem interface') }}</th><td id="u5g-plan-parent"></td></tr>
-                    <tr><th scope="row">{{ lang._('WAN interface') }}</th><td id="u5g-plan-interface"></td></tr>
-                    <tr>
-                        <th scope="row">{{ lang._('Gateways') }}</th>
-                        <td><span id="u5g-plan-gateway-state"></span><ul id="u5g-plan-gateways"></ul></td>
-                    </tr>
-                    <tr><th scope="row">{{ lang._('Outbound NAT mode') }}</th><td id="u5g-plan-mode"></td></tr>
-                    <tr><th scope="row">{{ lang._('IPv4 NAT') }}</th><td id="u5g-plan-nat4"></td></tr>
-                    <tr class="u5g-plan-ipv6">
-                        <th scope="row">{{ lang._('IPv6 NAT') }}</th><td id="u5g-plan-nat6"></td>
-                    </tr>
-                    <tr class="u5g-plan-ipv6">
-                        <th scope="row">{{ lang._('Lease alias') }}</th><td id="u5g-plan-alias"></td>
-                    </tr>
-                </tbody>
+                <tfoot>
+                    <tr><td colspan="6" class="text-right">
+                        <button type="button" class="btn btn-xs btn-primary" id="u5g-add" disabled
+                                title="{{ lang._('Add device') }}" aria-label="{{ lang._('Add device') }}">
+                            <i class="fa fa-fw fa-plus"></i>
+                        </button>
+                        <button type="button" class="btn btn-xs btn-default" id="u5g-delete" disabled
+                                title="{{ lang._('Delete selected device') }}" aria-label="{{ lang._('Delete selected device') }}">
+                            <i class="fa fa-fw fa-trash-o"></i>
+                        </button>
+                    </td></tr>
+                </tfoot>
             </table>
         </div>
-        <section class="grid-bottom-reserve __mt">
-            <div class="alert content-box">
-                <button id="u5g-create" type="button" class="btn btn-primary">{{ lang._('Apply') }}</button>
-            </div>
-        </section>
     </div>
-</div>
-
-<div id="u5g-managed-panel" style="display: none;">
-    <div class="content-box">
-        <form id="frmU5GManaged" class="form-inline">
-            <table class="table table-striped table-condensed">
-                <colgroup><col style="width: 25%;"><col style="width: 40%;"><col></colgroup>
-                <tbody>
-                    {{ partial("layout_partials/form_input_tr", [
-                        'id': 'u5g-device', 'label': lang._('GRE device'), 'type': 'info'
-                    ]) }}
-                    {{ partial("layout_partials/form_input_tr", [
-                        'id': 'u5g-enabled', 'label': lang._('Enable WAN'), 'type': 'checkbox',
-                        'help': lang._('Enable the 5G interface and its gateways.')
-                    ]) }}
-                </tbody>
-            </table>
-        </form>
-    </div>
-    <section class="grid-bottom-reserve __mt">
-        <div class="alert content-box">
-            <button id="u5g-repair" type="button" class="btn btn-default">{{ lang._('Reconcile') }}</button>
-            <button id="u5g-delete" type="button" class="btn btn-danger" data-cancel="{{ lang._('Cancel') }}"
-                    data-confirmation="{{ lang._('Remove this WAN and its managed gateways and NAT rules?') }}">
-                {{ lang._('Delete') }}
-            </button>
-        </div>
-    </section>
-</div>
-<div id="u5g-diagnostics" class="content-box" style="display: none;"
-     data-configured="{{ lang._('GRE ready') }}" data-missing="{{ lang._('GRE unavailable') }}"
-     data-disabled="{{ lang._('Disabled') }}" data-stopped="{{ lang._('Service stopped') }}"
-     data-waiting="{{ lang._('Waiting for lease') }}"
-     data-matched="{{ lang._('In sync') }}" data-unmatched="{{ lang._('Waiting for address') }}"
-     data-unavailable="{{ lang._('Status unavailable') }}">
-    <table class="table table-striped table-condensed">
-        <colgroup><col style="width: 25%;"><col></colgroup>
-        <tbody>
-            <tr><th scope="row">{{ lang._('Status') }}</th><td id="u5g-diagnostic-summary" role="status"></td></tr>
-            <tr id="u5g-lease-row"><th scope="row">{{ lang._('IPv6 lease') }}</th><td></td></tr>
-            <tr id="u5g-alias-row"><th scope="row">{{ lang._('NAT alias') }}</th><td></td></tr>
-        </tbody>
-    </table>
-    <table class="table table-striped table-condensed">
-        <thead><tr><th>{{ lang._('Gateway') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('Loss') }}</th></tr></thead>
-        <tbody id="u5g-diagnostic-gateways"></tbody>
-    </table>
     <section class="grid-bottom-reserve">
         <div class="alert content-box">
-            <button id="u5g-refresh" class="btn btn-default" type="button">{{ lang._('Refresh') }}</button>
+            <div id="u5g-result" class="alert alert-danger hidden" role="alert"></div>
+            <button type="button" id="u5g-apply" class="btn btn-primary" disabled>{{ lang._('Apply') }}</button>
         </div>
     </section>
 </div>
+
+<div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
+<div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
+{{ partial('layout_partials/base_dialog', ['fields':setupForm, 'id':'u5g-device-dialog', 'label':lang._('Add device')]) }}
