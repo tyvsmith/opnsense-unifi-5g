@@ -2,12 +2,4 @@
 set -eu
 
 rm -f /var/lib/php/tmp/opnsense_acl_cache.json
-/usr/local/sbin/u5g-wan migrate
-# Direct pkg add can leave files that belonged to the previous manifest.
-for legacy in dhcpcd dhcpcd.conf dhcpcd.LICENSE; do
-    path=/usr/local/libexec/u5g-wan/$legacy
-    if [ -f "$path" ] && ! pkg which -q "$path" >/dev/null 2>&1; then
-        rm "$path"
-    fi
-done
 /usr/local/sbin/u5g-wan activate

@@ -270,7 +270,7 @@ function main(array $args): int
         !in_array($args[3], ['0', '1'], true))) {
         throw new InvalidArgumentException('Usage: u5g-wan create MODEM_LAN_IP IPV6 OUTBOUND_NAT [IPV4_MONITOR IPV6_MONITOR [IPV4_GATEWAY_NAME IPV6_GATEWAY_NAME]]');
     }
-    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'migrate', 'remove', 'apply-managed', 'rebind-managed', 'forget-managed', 'check-attachment'], true) ||
+    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'rebind-managed', 'forget-managed', 'check-attachment'], true) ||
         ($action === 'enable' ? count($args) !== 3 : count($args) !== 1))) {
         throw new InvalidArgumentException('Usage: u5g-wan activate | enable GATEWAY EXTERNAL_ALIAS | disable | status');
     }
@@ -315,23 +315,6 @@ function main(array $args): int
             saveSettings(false);
         }
 
-        if ($action === 'migrate') {
-            $config = Config::getInstance()->lock();
-            try {
-                $changed = Migration::import($config->object());
-                $settings = new Settings();
-                if ($settings->rememberManagedReferences()) {
-                    $settings->serializeToConfig();
-                    $changed = true;
-                }
-                if ($changed) {
-                    $config->save();
-                }
-            } finally {
-                $config->unlock();
-            }
-            return 0;
-        }
         if ($action === 'activate') {
             run('/usr/sbin/service configd restart');
         }

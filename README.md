@@ -55,13 +55,14 @@ target. The plugin replaces or clears its entire table.
 
 ## Existing installs and rollback
 
-Save the firewall configuration and the installed package before updating.
-The lease address can change during the upgrade because the native DHCPv6
-client uses OPNsense's DUID. Plan for a brief interruption of cellular IPv6.
+For a one-time replacement of a pre-0.5 package, save the firewall configuration
+and the old package, then uninstall the old package over SSH before installing
+0.5. Its removal hook stops the old lease client. If you used an early package
+named `os-u5g-backup`, remove that package and select the GRE gateway and NAT
+alias in the UI after installation.
 
-Version 0.5.0 can replace 0.4.5. The install hook stops the old client when
-it finds the previous binary and runtime configuration. To migrate from
-`os-u5g-backup`, remove that package first.
+The lease address can change when switching to OPNsense's native DHCPv6 client.
+Plan for a brief interruption of cellular IPv6.
 
 Existing attachments keep their IPv6 controls. Managed setups track their IPv6 gateway
 and alias by native identifiers. Edit monitor targets in OPNsense gateway settings.
