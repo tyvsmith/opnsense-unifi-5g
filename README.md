@@ -20,7 +20,8 @@ To test the native plugin build, copy `src/`, `Makefile`, `pkg-descr`, and the
 GitHub Actions builds FreeBSD amd64 packages for pull requests and for each push
 to `main`. Download the package and `SHA256SUMS` from the workflow run artifacts.
 PR builds use `.rc.0`. Main builds use `.rc.<run number>` and the artifact name
-includes the source commit.
+includes the commit built by GitHub (the test merge commit for pull requests).
+Bump `PLUGIN_VERSION` after a final release so the next prerelease sorts above it.
 
 ## Add a 5G WAN
 

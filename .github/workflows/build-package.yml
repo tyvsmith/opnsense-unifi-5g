@@ -22,6 +22,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: opnsense/plugins
+          ref: 6f62c20101d81bf6113d32b38e0d0aabf49fe24d # 26.7.10
+          path: .opnsense-plugins
+          persist-credentials: false
+          sparse-checkout: |
+            Mk
+            Scripts
+            Templates
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         env:
           U5G_PRERELEASE: ${{ inputs.candidate }}
@@ -36,6 +46,10 @@ jobs:
             version="$(make -V PLUGIN_VERSION).rc.$U5G_PRERELEASE"
             mkdir dist
             ./build.sh dist
+            native=.opnsense-plugins/net/u5g-wan
+            mkdir -p "$native"
+            cp -R src Makefile pkg-descr +* "$native/"
+            make -C "$native" package
             cd dist
             pkg="os-u5g-wan-$version.pkg"
             test "$(pkg query -F "$pkg" '%n %v')" = "os-u5g-wan $version"
