@@ -39,9 +39,9 @@ Run these commands in the extracted artifact directory with one package file.
 The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 `100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
 match the modem's GRE configuration and must be free in your network. A
-matching existing tunnel blocks managed setup. Users with an existing GRE can
-attach the IPv6 lease service to its monitored gateway and dedicated External
-alias.
+matching existing tunnel blocks managed setup. To keep an existing GRE,
+create a monitored IPv6 gateway and dedicated External alias in OPNsense,
+then select both under **Enable IPv6 lease service**.
 
 ### Outbound NAT and IPv6
 
@@ -82,8 +82,9 @@ traffic after a plugin or firmware update. Keep console access when rolling
 back to 0.5.0, whose install hook can fail while restarting configd.
 
 Package removal stops the lease service and preserves the native setup for
-reinstall. To retire it, remove references in routing and firewall policy,
-delete the native rules, alias, gateways, assignment and GRE, then use
+reinstall. To retire a WAN or recreate it in another IP mode, disable the
+IPv6 lease service and remove references in routing and firewall policy.
+Delete the native rules, alias, gateways, assignment and GRE, then use
 **Clear retired setup** while the plugin is still installed.
 
 [Build and compatibility notes](docs/development.md) · [Apache 2.0 license](LICENSE)

@@ -30,7 +30,8 @@ $(function () {
             $('#u5g-repair').toggle(Boolean(data.device));
             $('#u5g-forget').toggle(data.managed && !data.device && !data.enabled);
             $('#u5g-retired').toggle(data.managed && !data.device);
-            $('#u5g-attachment-panel').toggle(data.enabled || Boolean(data.settings.gateway));
+            $('#u5g-attachment-panel').toggle(data.enabled || Boolean(data.settings.gateway) ||
+                (!data.managed && data.gateways.length > 0));
             $('#u5g-enable-help').toggle(data.managed && Boolean(data.settings.gateway) && !data.gateways.length);
             $('#u5g-enabled').prop('checked', data.enabled);
             $('#u5g-save').prop('disabled', data.managed && !data.gateways.length && !data.enabled);
