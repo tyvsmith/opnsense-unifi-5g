@@ -16,7 +16,6 @@ require_once 'system.inc';
 require_once 'interfaces.inc';
 
 const RUNTIME = '/usr/local/etc/u5g-wan.json';
-const LEASE_ADDRESS = '/var/run/u5g-wan/address';
 const SERVICE = '/usr/sbin/service u5g_wan';
 
 function running(): bool
@@ -73,29 +72,103 @@ function saveSettings(bool $enabled, ?string $gateway = null, ?string $alias = n
     }
 }
 
-function reconcile(array $current, array $desired, bool $restart = false, bool $boot = false): void
+function configureNativeLease(array $attachment, bool $enable): void
 {
-    if ($current && (!$desired || $restart || $current !== $desired)) {
-        // Keep the attachment readable for withdrawal, while rejecting bound callbacks.
-        render(array_replace($current, ['enabled' => false]));
+    $device = $attachment['device'];
+    $interface = $attachment['interface'];
+    if (!preg_match('/^gre[0-9]+$/D', $device) || !preg_match('/^opt[0-9]+$/D', $interface)) {
+        throw new InvalidArgumentException('Choose an assigned GRE interface.');
+    }
+
+    $path = "/usr/local/etc/u5g-wan.$device.dhcp6c.conf";
+    $config = Config::getInstance()->lock();
+    try {
+        $wan = $config->object()->interfaces->$interface;
+        if ((string) $wan->if !== $device) {
+            if (!$enable) {
+                return;
+            }
+            throw new InvalidArgumentException('The GRE assignment changed.');
+        }
+        $owned = (string) $wan->adv_dhcp6_config_file_override_path === $path;
+        $previous = (array) $wan;
+        if ($enable) {
+            if (!$owned && (!in_array((string) $wan->ipaddrv6, ['', 'none'], true) ||
+                isset($wan->adv_dhcp6_config_file_override) || isset($wan->adv_dhcp6_config_advanced))) {
+                throw new InvalidArgumentException('Clear the GRE assignment’s existing IPv6 configuration first.');
+            }
+
+            $iaid = interface_dhcpv6_id($interface);
+            // Keep the core lease hook, while masking the modem's unsolicited DNS options.
+            $hook = '/usr/local/libexec/u5g-wan/dhcp6c-event';
+            $contents = "interface $device { send ia-na $iaid; script \"$hook\"; };\nid-assoc na $iaid { };\n";
+            if (file_put_contents($path, $contents, LOCK_EX) !== strlen($contents)) {
+                throw new RuntimeException('Could not write the GRE DHCPv6 configuration.');
+            }
+            if (!$owned || (string) $wan->ipaddrv6 !== 'dhcp6' || (string) $wan->adv_dhcp6_config_file_override !== '1') {
+                $wan->ipaddrv6 = 'dhcp6';
+                $wan->adv_dhcp6_config_file_override = '1';
+                $wan->adv_dhcp6_config_file_override_path = $path;
+                $config->save();
+            }
+        } elseif ($owned) {
+            if ((string) $wan->ipaddrv6 === 'dhcp6') {
+                unset($wan->ipaddrv6);
+            }
+            unset($wan->adv_dhcp6_config_file_override, $wan->adv_dhcp6_config_file_override_path);
+            $config->save();
+        } else {
+            return;
+        }
+    } finally {
+        $config->unlock();
+    }
+
+    $GLOBALS['config'] = parse_config();
+    if ($enable) {
+        // GRE with IPv4 inner endpoints can come up with IPv6 disabled.
+        run("/sbin/ifconfig $device inet6 -ifdisabled auto_linklocal");
+        interface_dhcpv6_prepare($interface, (array) $wan);
+        reloadFilter();
+    } else {
+        interface_dhcpv6_prepare($interface, $previous, true);
+        if (is_file($path)) {
+            unlink($path);
+        }
+    }
+
+    if (is_file('/var/run/dhcp6c.pid')) {
+        run('/bin/pkill -HUP -F /var/run/dhcp6c.pid');
+    } elseif ($enable) {
+        interface_dhcpv6_configure($interface, (array) $wan);
+    }
+}
+
+function reconcile(array $current, array $desired, bool $repair = false): void
+{
+    $changed = $current !== $desired;
+    if ($current && $changed) {
         if (running()) {
             run(SERVICE . ' stop');
         }
-        putenv('reason=STOP6');
-        putenv('interface=' . $current['device']);
-        run('/usr/local/libexec/u5g-wan/lease-event');
+        run('/usr/local/libexec/u5g-wan/lease-event withdraw');
+        if (!$desired || $current['interface'] !== $desired['interface']) {
+            configureNativeLease($current, false);
+        }
     }
 
     if ($desired) {
+        // Retain the attachment so a failed apply can still be disabled or retried.
         render($desired);
+        if ($changed || $repair || !running()) {
+            configureNativeLease($desired, true);
+        }
+        if (!running()) {
+            run(SERVICE . ' start');
+        }
     } elseif (is_file(RUNTIME)) {
         unlink(RUNTIME);
-    }
-    if (!$boot) {
         reloadFilter();
-    }
-    if ($desired && !running()) {
-        run(SERVICE . ' start');
     }
 }
 
@@ -243,7 +316,6 @@ function main(array $args): int
         }
 
         if ($action === 'migrate') {
-            Migration::copyLeaseState();
             $config = Config::getInstance()->lock();
             try {
                 $changed = Migration::import($config->object());
@@ -270,7 +342,7 @@ function main(array $args): int
             try {
                 $desired = $settings->attachment();
             } catch (InvalidArgumentException $error) {
-                reconcile($current, [], boot: $action === 'boot');
+                reconcile($current, []);
                 throw $error;
             }
         }
@@ -281,24 +353,14 @@ function main(array $args): int
         if ($action === 'check-attachment' && $current === $desired && running()) {
             $details = legacy_interfaces_details($desired['device'])[$desired['device']] ?? [];
             [$local] = interfaces_scoped_address6($desired['interface']);
-            $lease = is_file(LEASE_ADDRESS) ? trim((string) file_get_contents(LEASE_ADDRESS)) : '';
             if ($details && is_string($local) && is_linklocal($local) &&
-                !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true) &&
-                ($lease === '' || in_array($lease, array_column($details['ipv6'] ?? [], 'ipaddr'), true))) {
+                !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
                 return 0;
             }
         }
-        if ($managed || $action === 'check-attachment') {
-            // Core GRE configuration disables IPv6 when the inner endpoints are IPv4.
-            run('/sbin/ifconfig ' . $desired['device'] . ' inet6 -ifdisabled auto_linklocal');
-        }
         if ($current || $desired) {
-            reconcile(
-                $current,
-                $desired,
-                restart: in_array($action, ['activate', 'rebind-managed', 'apply-managed', 'check-attachment'], true),
-                boot: $action === 'remove' || ($action === 'boot' && !$managed)
-            );
+            reconcile($current, $desired,
+                repair: in_array($action, ['boot', 'activate', 'rebind-managed', 'apply-managed', 'check-attachment'], true));
         } elseif ($action === 'apply-managed') {
             reloadFilter();
         }

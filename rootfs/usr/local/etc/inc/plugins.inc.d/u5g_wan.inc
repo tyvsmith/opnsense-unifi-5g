@@ -20,36 +20,6 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
             ]);
         }
     }
-
-    $settings = new \OPNsense\U5GWan\Settings();
-    if ((string) $settings->enabled !== '1') {
-        return;
-    }
-    try {
-        $attachment = $settings->attachment();
-    } catch (InvalidArgumentException $error) {
-        return;
-    }
-    [$local] = interfaces_scoped_address6($attachment['interface']);
-    if (!is_string($local) || !is_linklocal($local)) {
-        return;
-    }
-
-    // Match core DHCPv6 priority so private-network blocks still protect the GRE interface.
-    $fw->registerFilterRule(1, [
-        'type' => 'pass',
-        'quick' => true,
-        'direction' => 'in',
-        'interface' => $attachment['interface'],
-        'ipprotocol' => 'inet6',
-        'protocol' => 'udp',
-        'from' => $attachment['peer'],
-        'from_port' => 547,
-        'to' => explode('%', $local)[0],
-        'to_port' => 546,
-        'statetype' => 'none',
-        'descr' => 'UniFi 5G Max DHCPv6 lease',
-    ]);
 }
 
 function u5g_wan_configure(): array

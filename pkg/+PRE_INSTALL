@@ -19,3 +19,8 @@ if [ -r "$legacy_pidfile" ]; then
             ;;
     esac
 fi
+
+# The 0.4.5 cleanup must run while its private client and hook are still installed.
+if [ -x /usr/local/libexec/u5g-wan/dhcpcd ] && [ -f /usr/local/etc/u5g-wan.json ]; then
+    /usr/local/sbin/u5g-wan remove
+fi

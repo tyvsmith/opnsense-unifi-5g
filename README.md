@@ -8,15 +8,11 @@ Reserve its LAN IPv4 address on a network directly connected to OPNsense.
 Build on FreeBSD matching the target OPNsense ABI.
 
     ./build.sh
-    pkg add ./os-u5g-wan-0.4.5.pkg
-    u5g-wan activate
+    pkg add ./os-u5g-wan-0.5.0.pkg
 
-Run activation after each package transaction to register actions and start the configured
-service. The command and service are named `u5g-wan` and `u5g_wan` respectively.
-
-Run `./tests/run.sh` for the lease and WAN planning tests. The WAN planning tests
-use PHP, and the socket test runs on FreeBSD. Validate the built package on the
-target OPNsense version before deployment.
+The package activates automatically. Build and test on OPNsense 26.7.10
+before deploying to another OPNsense release. Run `./tests/run.sh` for the
+lease synchronization and WAN planning tests.
 
 ## Add a 5G WAN
 
@@ -48,29 +44,24 @@ service when needed.
 
 ## IPv6 behavior
 
-The plugin permits DHCPv6 replies from the modem on the selected GRE. It derives one
-distinct public /128 from a delegated /64, updates the External alias, and keeps the
-native monitor bound to the current address. It needs no modem SSH credentials. If the
-carrier does not provide a usable delegation, the IPv4 path remains available. If you
-manage your own NAT66, use the dedicated alias as the translation target. The plugin
-replaces or clears its entire table.
+The plugin configures the GRE assignment to request a direct IA_NA /128
+through OPNsense's built-in DHCPv6 client. OPNsense generates the DHCPv6
+firewall rules. The plugin keeps the dedicated External alias and gateway
+monitor synchronized with the usable address on GRE. It discards unsolicited
+modem DNS options and requires no modem SSH credentials.
 
-The OPNsense configuration export includes the selected attachment and managed GRE
-reference. DHCPv6 identity and cached lease are in `/var/db/u5g-wan`.
+If you manage your own NAT66, use the dedicated alias as the translation
+target. The plugin replaces or clears its entire table.
 
 ## Existing installs and rollback
 
-To replace `os-u5g-backup` 0.3, save the OPNsense configuration and keep the old
-package for rollback. Remove `os-u5g-backup`, install `os-u5g-wan`, and run
-`u5g-wan activate`. The existing attachment and DHCPv6 identity carry over.
-The IPv6 lease is withdrawn between removal and activation. Plan this when the
-cellular IPv6 path can be interrupted. Installations on 0.2 can first move to
-0.3 under the old package name to import their saved attachment.
+Save the firewall configuration and the installed package before updating.
+The lease address can change during the upgrade because the native DHCPv6
+client uses OPNsense's DUID. Plan for a brief interruption of cellular IPv6.
 
-For an earlier `os-u5g-wan` build, remove the installed version before installing
-the new build so the old service can release its lease and exit. The package copies the
-previous configuration, DHCPv6 identity, and cached lease. Keep the saved
-configuration for rollback.
+Version 0.5.0 can replace 0.4.5. The install hook stops the old client when
+it finds the previous binary and runtime configuration. To migrate from
+`os-u5g-backup`, remove that package first.
 
 Existing attachments keep their IPv6 controls. Managed setups track their IPv6 gateway
 and alias by native identifiers. Edit monitor targets in OPNsense gateway settings.
@@ -82,14 +73,7 @@ native objects. After deleting the GRE, use **Clear retired setup** to allow a
 replacement. Package removal withdraws the lease and preserves the native objects
 and saved attachment for reinstall.
 
-## DHCPv6 client compatibility
-
-Version 0.4.5 runs a private, pinned dhcpcd client that requests a delegated
-/64 over GRE. The scoped `SO_REUSEADDR` patch lets that client coexist with
-OPNsense's wildcard UDP/546 listener. Run
-`python3 tests/test_scoped_socket.py` on FreeBSD before changing the pin.
-
-### Native DHCPv6 validation
+## Native DHCPv6 validation
 
 On OPNsense 26.7.10, the built-in `dhcp6c` handled wired WAN and GRE from the
 same daemon. In a temporary test with a UniFi 5G Max, the modem granted a
@@ -104,14 +88,6 @@ The lab clone also reacquired its lease after native interface reconfiguration.
 When the /128 changed, the External NAT alias retained the old address and
 the GRE gateway monitor needed a restart after the new address became usable.
 
-The native backend still needs to reconcile the alias and gateway monitor on
-address changes and expiry. Validate that lifecycle, boot, package upgrade
-and rollback, and forwarded traffic after a lease change before replacing
-the packaged client. The live test used router-originated traffic and
-restored the 0.4.5 client afterward.
-
 ## License
 
-The plugin source is licensed under [Apache 2.0](LICENSE). The bundled
-[dhcpcd](https://github.com/NetworkConfiguration/dhcpcd) binary is licensed under
-BSD 2-Clause. The package includes both license texts.
+The plugin source is licensed under [Apache 2.0](LICENSE).

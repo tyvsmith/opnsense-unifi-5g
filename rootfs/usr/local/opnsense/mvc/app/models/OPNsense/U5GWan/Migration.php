@@ -2,14 +2,10 @@
 
 namespace OPNsense\U5GWan;
 
-use RuntimeException;
 use SimpleXMLElement;
 
 final class Migration
 {
-    private const OLD_STATE = '/var/db/u5g-backup';
-    private const STATE = '/var/db/u5g-wan';
-
     public static function import(SimpleXMLElement $config): bool
     {
         $old = $config->OPNsense?->U5GBackup;
@@ -35,35 +31,5 @@ final class Migration
             }
         }
         return true;
-    }
-
-    public static function copyLeaseState(): void
-    {
-        if (!is_file(self::OLD_STATE . '/duid') || is_file(self::STATE . '/duid')) {
-            return;
-        }
-        if (!is_dir(self::STATE) && !mkdir(self::STATE, 0755)) {
-            throw new RuntimeException('Could not create the WAN lease directory.');
-        }
-
-        // Publish the identity last so an incomplete copy can be retried.
-        $files = glob(self::OLD_STATE . '/gre*.lease6');
-        $files[] = self::OLD_STATE . '/duid';
-        foreach ($files as $source) {
-            $target = self::STATE . '/' . basename($source);
-            $temp = tempnam(self::STATE, '.lease.');
-            if ($temp === false) {
-                throw new RuntimeException('Could not stage WAN lease data.');
-            }
-            try {
-                if (!copy($source, $temp) || !rename($temp, $target)) {
-                    throw new RuntimeException('Could not migrate WAN lease data.');
-                }
-            } finally {
-                if (is_file($temp)) {
-                    unlink($temp);
-                }
-            }
-        }
     }
 }
