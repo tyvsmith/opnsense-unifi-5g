@@ -37,10 +37,9 @@ lease synchronization and WAN planning tests.
    monitor, then test both address families from a client routed through 5G.
 
 A matching existing GRE blocks creation. The plugin leaves that configuration intact.
-Use **Reconcile WAN** if setup or lease application fails. It checks the saved GRE,
-repairs the affected interface and restarts its enabled lease service. Native gateway
-reconfiguration also checks whether GRE Apply removed IPv6 and restores the lease
-service when needed.
+Use **Reconcile WAN** if setup or lease application fails. It checks the saved GRE
+and reapplies the plugin settings. OPNsense handles native GRE reconfiguration
+and lease reacquisition after a parent address change.
 
 ## IPv6 behavior
 

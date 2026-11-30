@@ -54,6 +54,24 @@ class NativeLeaseTests(unittest.TestCase):
         self.assertEqual([call.args[-1] for call in command.call_args_list], ["show", "flush", "GRE6"])
         self.assertEqual(command.call_args.args, (lease.PLUGIN, "-s", "dpinger", "restart", "GRE6"))
 
+    def test_brief_monitor_restart_preserves_the_alias(self):
+        command = Mock(return_value=self.address)
+        retry = lease.MonitorRetry()
+        with patch.object(lease, "monitor_source", side_effect=[None, self.address]):
+            lease.sync(self.settings, self.address, command, retry)
+            lease.sync(self.settings, self.address, command, retry)
+        self.assertEqual([call.args[-1] for call in command.call_args_list], ["show", "show"])
+
+    def test_monitor_restart_waits_for_two_polls_and_backs_off(self):
+        command = Mock(return_value="")
+        clock = Mock(side_effect=[10, 12, 40])
+        retry = lease.MonitorRetry(clock)
+        with patch.object(lease, "monitor_source", return_value=None):
+            for _ in range(4):
+                lease.sync(self.settings, self.address, command, retry)
+        operations = [call.args[-1] for call in command.call_args_list]
+        self.assertEqual(operations, ["show", "show", "GRE6", "show", "show", "GRE6"])
+
     def test_publication_waits_for_monitor_and_policy(self):
         command = Mock(side_effect=["", '{"GRE6":{"loss":"0.0 %"}}', "OK", ""])
         with patch.object(lease, "monitor_source", return_value=self.address):

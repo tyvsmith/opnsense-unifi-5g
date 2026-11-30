@@ -15,6 +15,7 @@ require_once 'filter.inc';
 require_once 'system.inc';
 require_once 'interfaces.inc';
 
+const DHCP6_OVERRIDE = '/usr/local/libexec/u5g-wan/dhcp6c.conf';
 const RUNTIME = '/usr/local/etc/u5g-wan.json';
 const SERVICE = '/usr/sbin/service u5g_wan';
 
@@ -80,7 +81,6 @@ function configureNativeLease(array $attachment, bool $enable): void
         throw new InvalidArgumentException('Choose an assigned GRE interface.');
     }
 
-    $path = "/usr/local/etc/u5g-wan.$device.dhcp6c.conf";
     $configChanged = false;
     $config = Config::getInstance()->lock();
     try {
@@ -91,7 +91,7 @@ function configureNativeLease(array $attachment, bool $enable): void
             }
             throw new InvalidArgumentException('The GRE assignment changed.');
         }
-        $owned = (string) $wan->adv_dhcp6_config_file_override_path === $path;
+        $owned = (string) $wan->adv_dhcp6_config_file_override_path === DHCP6_OVERRIDE;
         $previous = (array) $wan;
         if ($enable) {
             if (!$owned && (!in_array((string) $wan->ipaddrv6, ['', 'none'], true) ||
@@ -99,17 +99,10 @@ function configureNativeLease(array $attachment, bool $enable): void
                 throw new InvalidArgumentException('Clear the GRE assignment’s existing IPv6 configuration first.');
             }
 
-            $iaid = interface_dhcpv6_id($interface);
-            // Keep the core lease hook, while masking the modem's unsolicited DNS options.
-            $hook = '/usr/local/libexec/u5g-wan/dhcp6c-event';
-            $contents = "interface $device { send ia-na $iaid; script \"$hook\"; };\nid-assoc na $iaid { };\n";
-            if (file_put_contents($path, $contents, LOCK_EX) !== strlen($contents)) {
-                throw new RuntimeException('Could not write the GRE DHCPv6 configuration.');
-            }
             if (!$owned || (string) $wan->ipaddrv6 !== 'dhcp6' || (string) $wan->adv_dhcp6_config_file_override !== '1') {
                 $wan->ipaddrv6 = 'dhcp6';
                 $wan->adv_dhcp6_config_file_override = '1';
-                $wan->adv_dhcp6_config_file_override_path = $path;
+                $wan->adv_dhcp6_config_file_override_path = DHCP6_OVERRIDE;
                 $config->save();
                 $configChanged = true;
             }
@@ -145,9 +138,6 @@ function configureNativeLease(array $attachment, bool $enable): void
         interface_dhcpv6_prepare($interface, (array) $wan);
     } else {
         interface_dhcpv6_prepare($interface, $previous, true);
-        if (is_file($path)) {
-            unlink($path);
-        }
     }
 
     $pidfile = '/var/run/dhcp6c.pid';
@@ -287,7 +277,7 @@ function main(array $args): int
         !in_array($args[3], ['0', '1'], true))) {
         throw new InvalidArgumentException('Usage: u5g-wan create MODEM_LAN_IP IPV6 OUTBOUND_NAT [IPV4_MONITOR IPV6_MONITOR [IPV4_GATEWAY_NAME IPV6_GATEWAY_NAME]]');
     }
-    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'rebind-managed', 'forget-managed', 'check-attachment'], true) ||
+    if (!$create && (!in_array($action, ['enable', 'disable', 'boot', 'activate', 'remove', 'apply-managed', 'forget-managed'], true) ||
         ($action === 'enable' ? count($args) !== 3 : count($args) !== 1))) {
         throw new InvalidArgumentException('Usage: u5g-wan activate | enable GATEWAY EXTERNAL_ALIAS | disable | status');
     }
@@ -349,21 +339,9 @@ function main(array $args): int
                 throw $error;
             }
         }
-        $managed = $desired && ManagedWan::device() === $desired['device'];
-        if (($action === 'rebind-managed' && !$managed) || ($action === 'check-attachment' && !$desired)) {
-            return 0;
-        }
-        if ($action === 'check-attachment' && $current === $desired && running()) {
-            $details = legacy_interfaces_details($desired['device'])[$desired['device']] ?? [];
-            [$local] = interfaces_scoped_address6($desired['interface']);
-            if ($details && is_string($local) && is_linklocal($local) &&
-                !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
-                return 0;
-            }
-        }
         if ($current || $desired) {
             reconcile($current, $desired,
-                repair: in_array($action, ['boot', 'activate', 'rebind-managed', 'apply-managed', 'check-attachment'], true));
+                repair: in_array($action, ['boot', 'activate', 'apply-managed'], true));
         } elseif ($action === 'apply-managed') {
             reloadFilter();
         }

@@ -22,35 +22,6 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
     }
 }
 
-function u5g_wan_configure(): array
-{
-    return [
-        'newwanip' => ['u5g_wan_parent_changed:3'],
-        'monitor' => ['u5g_wan_monitor_changed:2'],
-    ];
-}
-
-function u5g_wan_parent_changed(bool $verbose, array $interfaces, string $family): void
-{
-    if ($family !== 'inet' || (string) (new \OPNsense\U5GWan\Settings())->enabled !== '1') {
-        return;
-    }
-    $tunnel = \OPNsense\U5GWan\ManagedWan::tunnel();
-    if ($tunnel && in_array($tunnel['if'], $interfaces, true)) {
-        configd_run('u5gwan rebind-managed', true);
-    }
-}
-
-function u5g_wan_monitor_changed(bool $verbose, ?array $gateways = null): void
-{
-    $settings = new \OPNsense\U5GWan\Settings();
-    if ((string) $settings->enabled === '1' &&
-        ($gateways === null || in_array($settings->gatewayName(), $gateways, true))) {
-        // Native GRE Apply runs this hook after resetting the interface addresses.
-        configd_run('u5gwan check-attachment', true);
-    }
-}
-
 function u5g_wan_services(): array
 {
     if ((string) (new \OPNsense\U5GWan\Settings())->enabled !== '1') {

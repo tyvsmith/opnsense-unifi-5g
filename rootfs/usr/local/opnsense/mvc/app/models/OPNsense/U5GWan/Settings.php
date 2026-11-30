@@ -69,12 +69,10 @@ class Settings extends BaseModel
             throw new \InvalidArgumentException('Choose a monitored GRE IPv6 gateway and a dedicated External alias');
         }
         return [
-            'enabled' => true,
             'gateway' => $name,
             'alias' => $alias,
             'device' => $gateway['if'],
             'interface' => $gateway['interface'],
-            'peer' => explode('%', $gateway['gateway'])[0],
         ];
     }
 }

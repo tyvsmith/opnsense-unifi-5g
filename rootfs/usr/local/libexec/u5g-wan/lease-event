@@ -49,7 +49,27 @@ def refresh_policy(gateway, command):
         raise RuntimeError(f"Gateway policy refresh failed for {gateway}")
 
 
-def sync(settings, address, command=run):
+class MonitorRetry:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.pending = None
+        self.restart_at = 0
+
+    def confirmed(self, address, source):
+        mismatch = (address, source)
+        confirmed = self.pending == mismatch
+        self.pending = mismatch
+        return confirmed
+
+    def can_restart(self):
+        now = self.clock()
+        if now < self.restart_at:
+            return False
+        self.restart_at = now + 30
+        return True
+
+
+def sync(settings, address, command=run, retry=None):
     gateway = settings["gateway"]
     alias = settings["alias"]
     table = (PF, "-t", alias, "-T")
@@ -61,7 +81,12 @@ def sync(settings, address, command=run):
         published = []
     source = monitor_source(gateway, command)
 
-    if address and source == address and published in ([address], [f"{address}/128"]):
+    if address == source:
+        if retry:
+            retry.pending = None
+        if address and published in ([address], [f"{address}/128"]):
+            return
+    elif retry and not retry.confirmed(address, source):
         return
     if published:
         command(*table, "flush")
@@ -72,7 +97,8 @@ def sync(settings, address, command=run):
             refresh_policy(gateway, command)
         return
     if source != address:
-        command(PLUGIN, "-s", "dpinger", "restart", gateway)
+        if retry is None or retry.can_restart():
+            command(PLUGIN, "-s", "dpinger", "restart", gateway)
         return
     status = json.loads(command(CONFIG, "interface", "gateways", "status")).get(gateway, {})
     if status.get("loss") not in (None, "~"):
@@ -85,15 +111,20 @@ def main():
     if sys.argv[1:] == ["withdraw"]:
         sync(settings, None)
         return
+    retry = MonitorRetry()
+    log_at = 0
     while True:
         try:
             try:
                 address = active_address(run("/sbin/ifconfig", "-L", settings["device"]))
             except subprocess.CalledProcessError:
                 address = None
-            sync(settings, address)
+            sync(settings, address, retry=retry)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            print(error, file=sys.stderr)
+            now = time.monotonic()
+            if now >= log_at:
+                print(error, file=sys.stderr)
+                log_at = now + 30
         time.sleep(2)
 
 
