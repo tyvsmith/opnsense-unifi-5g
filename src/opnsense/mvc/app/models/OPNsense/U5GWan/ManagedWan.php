@@ -72,6 +72,7 @@ class ManagedWan
             'device' => "gre$index",
             'interface' => "opt$slot",
             'peer6' => sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]),
+            'nat' => $nat,
             'nat4' => $nat && $mode === 'advanced',
             'nat6' => $nat && $ipv6,
         ];
@@ -241,27 +242,146 @@ class ManagedWan
         return $reserved;
     }
 
-    public static function updateMonitors(array $targets, callable $hasHostRoute): void
+    public static function editPlan(array $options, callable $hasHostRoute): array
     {
-        $config = Config::getInstance()->object();
         $settings = new Settings();
-        $gateways = new Gateways();
-        $existing = $gateways->gatewaysIndexedByName(true, true, true);
+        $config = Config::getInstance()->object();
+        $interface = self::assignment(self::device());
+        if ($interface === null) {
+            throw new InvalidArgumentException('The managed GRE or interface assignment is missing.');
+        }
+        $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
+        if ($options['nat'] && ($error = self::natError($mode, $options['ipv6'])) !== null) {
+            throw new InvalidArgumentException($error, 2);
+        }
+
+        $model = new Gateways();
+        $names = $model->gatewaysIndexedByName(true, true, true);
+        $reserved = self::reservedMonitors($config, $names);
+        $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-            $id = (string) $settings->$field;
-            if ($id === '' || $targets[$family] === '-') {
+            if ($family === 6 && !$options['ipv6']) {
                 continue;
             }
-            $gateway = $gateways->getNodeByReference("gateway_item.$id");
-            if ($gateway === null || (string) $gateway->interface !== self::assignment(self::device())) {
+            $id = (string) $settings->$field;
+            $item = $id === '' ? null : $model->getNodeByReference("gateway_item.$id");
+            if (($item === null && ($family === 4 || $id !== '')) ||
+                ($item !== null && (string) $item->interface !== $interface)) {
                 throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
             }
-            if (@inet_pton((string) $gateway->monitor) === @inet_pton($targets[$family]) && $targets[$family] !== 'auto') {
+            $target = $options["monitor$family"];
+            $saved = (string) ($item?->monitor ?? '');
+            $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
+                self::monitor($family, $target, $reserved, $hasHostRoute);
+            if ($item !== null) {
+                if ($family === 6 && $settings->aliasName() === '') {
+                    throw new InvalidArgumentException('The managed IPv6 lease alias is missing or disabled.');
+                }
+                $changes[$family] = ['id' => $id, 'monitor' => $monitor];
                 continue;
             }
-            $gateway->monitor = self::monitor($family, $targets[$family], self::reservedMonitors($config, $existing), $hasHostRoute);
+
+            $description = (string) $config->interfaces->$interface->descr;
+            $name = $options['name6'] === 'auto' ? strtoupper("{$description}_V6") : $options['name6'];
+            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name) || isset($names[$name])) {
+                throw new InvalidArgumentException('Choose an unused IPv6 gateway name.', 3);
+            }
+            $aliasName = strtoupper("U5G_{$interface}_LEASE");
+            foreach ((new Alias())->aliases->alias->iterateItems() as $alias) {
+                if ((string) $alias->name === $aliasName) {
+                    throw new InvalidArgumentException("Firewall alias $aliasName already exists.");
+                }
+            }
+            $modem = self::tunnel()['remote-addr'];
+            self::validateModem($modem);
+            $octets = array_map('intval', explode('.', $modem));
+            $changes[6] = ['name' => $name, 'monitor' => $monitor, 'alias' => $aliasName,
+                'peer' => sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3])];
+        }
+        return ['interface' => $interface, 'gateways' => $changes, 'mode' => $mode];
+    }
+
+    public static function applyOptions(array $options, callable $hasHostRoute): void
+    {
+        $plan = self::editPlan($options, $hasHostRoute);
+        $config = Config::getInstance()->object();
+        $settings = new Settings();
+        $interface = $plan['interface'];
+
+        // The native models validate against the assigned interface even while the WAN is paused.
+        $assignment = $config->interfaces->$interface;
+        $enabled = isset($assignment->enable);
+        $assignment->enable = '1';
+        (new InterfaceField())->resetStaticOptions();
+        $gateways = new Gateways();
+        foreach ($plan['gateways'] as $change) {
+            if (isset($change['id'])) {
+                $gateways->getNodeByReference('gateway_item.' . $change['id'])->monitor = $change['monitor'];
+            } else {
+                $settings->managedGateway = self::addGateway($gateways, $interface, $change['name'], [
+                    'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'], 'enabled' => false,
+                ]);
+                $settings->managedAlias = self::addAlias($change['alias']);
+            }
         }
         $gateways->serializeToConfig();
+        $aliasName = $plan['gateways'][6]['alias'] ?? $settings->aliasName();
+        self::ensureNat($settings, $interface, $aliasName, [
+            'managedNat4' => $options['nat'] && $plan['mode'] === 'advanced',
+            'managedNat6' => $options['nat'] && $options['ipv6'],
+        ]);
+        $settings->ipv6Enabled = $options['ipv6'] ? '1' : '0';
+        $settings->natEnabled = $options['nat'] ? '1' : '0';
+        if (!$enabled) {
+            unset($assignment->enable);
+        }
+        $settings->serializeToConfig();
+    }
+
+    private static function addGateway(Gateways $gateways, string $interface, string $name, array $gateway): string
+    {
+        $item = $gateways->gateway_item->Add();
+        $family = $gateway['family'];
+        $item->setNodes([
+            'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
+            'ipprotocol' => $family, 'gateway' => $gateway['peer'],
+            'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
+            'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
+            // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
+            'data_length' => $family === 'inet' ? '4' : '',
+        ]);
+        return (string) $item->getAttribute('uuid');
+    }
+
+    private static function addAlias(string $name): string
+    {
+        $aliases = new Alias();
+        $alias = $aliases->aliases->alias->Add();
+        $alias->setNodes([
+            'name' => $name, 'type' => 'external', 'enabled' => '1', 'description' => self::DESCRIPTION,
+        ]);
+        $aliases->serializeToConfig();
+        return (string) $alias->getAttribute('uuid');
+    }
+
+    private static function ensureNat(Settings $settings, string $interface, string $alias, array $rules): void
+    {
+        $filter = null;
+        foreach ($rules as $field => $needed) {
+            if (!$needed || (string) $settings->$field !== '') {
+                continue;
+            }
+            $filter ??= new Filter();
+            $ipv6 = $field === 'managedNat6';
+            $rule = $filter->snatrules->rule->Add();
+            $rule->setNodes([
+                'enabled' => '0', 'interface' => $interface, 'ipprotocol' => $ipv6 ? 'inet6' : 'inet',
+                'source_net' => '(self)', 'source_not' => '1', 'target' => $ipv6 ? $alias : '',
+                'description' => self::DESCRIPTION,
+            ]);
+            $settings->$field = (string) $rule->getAttribute('uuid');
+        }
+        $filter?->serializeToConfig();
     }
 
     public static function stage(array $plan): void
@@ -287,53 +407,23 @@ class ManagedWan
             $config->interfaces, $interface, $plan['device'], $plan['description'], array_key_first($plan['gateways'])
         );
 
-        // The preview loaded gateway options before the new assignment existed.
         (new InterfaceField())->resetStaticOptions();
         $gateways = new Gateways();
         foreach ($plan['gateways'] as $name => $gateway) {
-            $family = $gateway['family'];
-            $item = $gateways->gateway_item->Add();
-            $item->setNodes([
-                'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-                'ipprotocol' => $family, 'gateway' => $gateway['peer'],
-                'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
-                'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
-                // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
-                'data_length' => $family === 'inet' ? '4' : '',
-            ]);
-            $slot = $family === 'inet6' ? 'managedGateway' : 'managedGateway4';
-            $settings->$slot = (string) $item->getAttribute('uuid');
+            $slot = $gateway['family'] === 'inet6' ? 'managedGateway' : 'managedGateway4';
+            $settings->$slot = self::addGateway($gateways, $interface, $name, $gateway);
         }
         $gateways->serializeToConfig();
 
         if ($plan['ipv6']) {
-            $aliases = new Alias();
-            $alias = $aliases->aliases->alias->Add();
-            $alias->setNodes([
-                'name' => $aliasName, 'type' => 'external', 'enabled' => '1', 'description' => self::DESCRIPTION,
-            ]);
-            $aliases->serializeToConfig();
-            $settings->managedAlias = (string) $alias->getAttribute('uuid');
+            $settings->managedAlias = self::addAlias($aliasName);
         }
-        if ($plan['nat4'] || $plan['nat6']) {
-            // Reload the model after the assignment and alias exist so the native fields can resolve them.
-            $filter = new Filter();
-            foreach (['inet' => 'nat4', 'inet6' => 'nat6'] as $family => $flag) {
-                if ($plan[$flag]) {
-                    $rule = $filter->snatrules->rule->Add();
-                    $rule->setNodes([
-                        'enabled' => $plan['activate'] ? '1' : '0',
-                        'interface' => $interface, 'ipprotocol' => $family,
-                        'source_net' => '(self)', 'source_not' => '1',
-                        'target' => $family === 'inet6' ? $aliasName : '',
-                        'description' => self::DESCRIPTION,
-                    ]);
-                    $slot = $family === 'inet6' ? 'managedNat6' : 'managedNat4';
-                    $settings->$slot = (string) $rule->getAttribute('uuid');
-                }
-            }
-            $filter->serializeToConfig();
-        }
+        self::ensureNat($settings, $interface, $aliasName, [
+            'managedNat4' => $plan['nat4'], 'managedNat6' => $plan['nat6'],
+        ]);
+        $settings->natEnabled = $plan['nat'] ? '1' : '0';
+        $settings->ipv6Enabled = $plan['ipv6'] ? '1' : '0';
+        $settings->pendingApply = '1';
         if (!$plan['activate']) {
             // Native model fields only accept enabled assignments while building the objects.
             unset($config->interfaces->$interface->enable);
@@ -503,14 +593,17 @@ class ManagedWan
                 unset($config->interfaces->$interface->enable);
             }
         }
+        $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         foreach ($nodes as $field => $node) {
             [$model, $path] = $objects[$field];
             if ($enabled === null) {
                 $model->getNodeByReference($path)->del((string) $settings->$field);
             } elseif (str_starts_with($field, 'managedGateway')) {
-                $node->disabled = $enabled ? '0' : '1';
+                $node->disabled = $enabled && ($field !== 'managedGateway' || $settings->ipv6Enabled()) ? '0' : '1';
             } elseif (str_starts_with($field, 'managedNat')) {
-                $node->enabled = $enabled ? '1' : '0';
+                $allowed = $field === 'managedNat6' ?
+                    $settings->ipv6Enabled() && in_array($mode, ['advanced', 'hybrid'], true) : $mode === 'advanced';
+                $node->enabled = $enabled && $settings->natEnabled() && $allowed ? '1' : '0';
             }
         }
         if ($enabled === null) {
@@ -520,7 +613,9 @@ class ManagedWan
                 $settings->$field = '';
             }
             $settings->managedGre = '';
-            $settings->deviceEnabled = '';
+            foreach (['deviceEnabled', 'pendingApply', 'ipv6Enabled', 'natEnabled', 'pendingOptions'] as $field) {
+                $settings->$field = '';
+            }
             if (isset($nodes['managedAlias'])) {
                 $aliases->serializeToConfig();
             }

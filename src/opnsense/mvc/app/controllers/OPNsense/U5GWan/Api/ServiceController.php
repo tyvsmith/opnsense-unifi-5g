@@ -19,6 +19,7 @@ class ServiceController extends ApiControllerBase
         $row = null;
         $networks = [];
         $enabled = ManagedWan::serviceEnabled();
+        $draft = $settings->pendingOptions();
         if ((string) $settings->managedGre !== '') {
             $tunnel = ManagedWan::tunnel();
             $device = $tunnel['greif'] ?? '';
@@ -28,7 +29,9 @@ class ServiceController extends ApiControllerBase
                 'wan' => (string) ($config->interfaces->{$assignment}->descr ?? $device),
                 'modem' => $tunnel['remote-addr'] ?? '',
                 'enabled' => ManagedWan::deviceEnabled(),
-                'ipv6' => (string) $settings->managedGateway !== '',
+                'ipv6' => $draft['ipv6'] ?? $settings->ipv6Enabled(),
+                'nat' => $draft['nat'] ?? $settings->natEnabled(),
+                'draft' => $draft,
                 'gateways' => [],
                 'status' => gettext('Disabled'),
             ];
@@ -41,11 +44,11 @@ class ServiceController extends ApiControllerBase
                     ];
                 }
             }
-            if ($enabled && $row['enabled']) {
+            if (ManagedWan::enabled()) {
                 $diagnostics = json_decode($backend->configdRun('u5gwan diagnostics'), true) ?? [];
                 $row['status'] = match (true) {
                     empty($diagnostics['configured']) || !ManagedWan::enabled() => gettext('Apply required'),
-                    $row['ipv6'] && empty($diagnostics['aliasReady']) => gettext('Waiting for IPv6'),
+                    $settings->ipv6Enabled() && empty($diagnostics['aliasReady']) => gettext('Waiting for IPv6'),
                     default => gettext('Configured'),
                 };
             }
@@ -61,6 +64,7 @@ class ServiceController extends ApiControllerBase
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         return [
             'enabled' => $enabled,
+            'pendingApply' => (string) $settings->pendingApply === '1',
             'row' => $row,
             'networks' => $networks,
             'nat4Error' => ManagedWan::natError($mode, false),
@@ -114,20 +118,25 @@ class ServiceController extends ApiControllerBase
         if (!$this->request->isPost()) {
             return ['status' => 'failed'];
         }
-        $targets = [];
+        $ipv6 = (string) $this->request->getPost('ipv6');
+        $nat = (string) $this->request->getPost('nat');
+        if (array_diff([$ipv6, $nat], ['0', '1'])) {
+            return ['status' => 'failed'];
+        }
+        $args = [$ipv6, $nat];
         foreach (['monitor4' => FILTER_FLAG_IPV4, 'monitor6' => FILTER_FLAG_IPV6] as $field => $flag) {
-            $target = $this->request->getPost($field);
-            if ($target === null) {
-                $targets[] = '-';
-                continue;
-            }
-            $target = trim((string) $target);
-            if ($target !== '' && !filter_var($target, FILTER_VALIDATE_IP, $flag)) {
+            $value = $field === 'monitor6' && $ipv6 === '0' ? '' : trim((string) $this->request->getPost($field));
+            if ($value !== '' && !filter_var($value, FILTER_VALIDATE_IP, $flag)) {
                 return $this->error($field, gettext('Enter an IP address for this address family.'));
             }
-            $targets[] = $target ?: 'auto';
+            $args[] = $value ?: 'auto';
         }
-        return $this->applyManaged('u5gwan update-monitors ' . implode(' ', $targets));
+        $name = $ipv6 === '1' ? trim((string) $this->request->getPost('name6')) : '';
+        if ($name !== '' && !preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
+            return $this->error('name6', gettext('Enter a valid OPNsense gateway name.'));
+        }
+        $args[] = $name ?: 'auto';
+        return $this->applyManaged('u5gwan edit ' . implode(' ', $args));
     }
 
     public function applyAction(): array

@@ -22,9 +22,26 @@ class Settings extends BaseModel
             ? (string) $alias->name : '';
     }
 
+    public function ipv6Enabled(): bool
+    {
+        return (string) $this->ipv6Enabled !== '' ? (string) $this->ipv6Enabled === '1' :
+            (string) $this->managedGateway !== '';
+    }
+
+    public function natEnabled(): bool
+    {
+        return (string) $this->natEnabled !== '' ? (string) $this->natEnabled === '1' :
+            (string) $this->managedNat4 !== '' || (string) $this->managedNat6 !== '';
+    }
+
+    public function pendingOptions(): array
+    {
+        return json_decode((string) $this->pendingOptions, true) ?: [];
+    }
+
     public function leaseEnabled(): bool
     {
-        return (string) $this->managedGateway !== '' && ManagedWan::enabled();
+        return $this->ipv6Enabled() && ManagedWan::enabled();
     }
 
     public function attachment(): array

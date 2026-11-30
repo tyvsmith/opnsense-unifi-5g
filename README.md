@@ -39,7 +39,7 @@ address for each enabled IP family. It checks gateway monitors, host routes,
 system DNS, and enabled Unbound forwarders. The address pool comes from
 [OPNsense's public resolver table](https://docs.opnsense.org/manual/unbound.html#dns-over-tls)
 and the [AdGuard provider catalog](https://github.com/AdguardTeam/KnowledgeBaseDNS/blob/master/docs/general/dns-providers.md).
-Use the device's edit dialog to change a monitor later.
+
 
 The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 `100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
@@ -81,9 +81,11 @@ package with `pkg add -f ./<previous-package>.pkg` and restore the saved
 configuration if needed. Verify the gateways, lease, and client traffic after
 a plugin or firmware update.
 
-Clear the device's **Enabled** checkbox to pause it. Disabling the plugin pauses
-the device and preserves its setting. To change the modem address or IP mode,
-select the row and use the trash icon, then add the device again.
+Clear the device's **Enabled** checkbox and click **Apply** to pause it.
+Disabling the plugin and applying pauses the device and preserves its setting.
+Use **Edit** and **Apply** to change IPv6, outbound NAT, or monitor targets.
+Turning off IPv6 keeps its gateway and alias so existing references survive.
+To change the modem address or existing names, delete the device and add it again.
 
 Delete removes the managed GRE, assignment, gateways, lease alias, and
 plugin-created NAT rules. Remove any reported references and retry before

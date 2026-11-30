@@ -191,6 +191,49 @@ function hasHostRoute(string $address): bool
     return $code === 0 && preg_match('/^\s*flags:.*\bHOST\b/m', implode("\n", $lines));
 }
 
+function managedMonitorRoutes(): array
+{
+    $interface = ManagedWan::assignment(ManagedWan::device());
+    $routes = [];
+    foreach ((new Gateways())->gatewaysIndexedByName() as $gateway) {
+        if ($gateway['interface'] === $interface && !empty($gateway['monitor']) &&
+            !empty($gateway['gateway']) && empty($gateway['monitor_noroute'])) {
+            $peer = $gateway['gateway'];
+            if (is_linklocal($peer) && !str_contains($peer, '%')) {
+                $peer .= '%' . $gateway['if'];
+            }
+            $routes[$gateway['monitor']] = $peer;
+        }
+    }
+    return $routes;
+}
+
+function removeRetiredMonitorRoutes(array $before): void
+{
+    $config = Config::getInstance()->object();
+    $dns = [];
+    foreach ($config->system->dnsserver as $value) {
+        $dns[] = (string) $value;
+    }
+    $static = get_staticroutes(true);
+    $monitors = array_column((new Gateways())->gatewaysIndexedByName(), 'monitor');
+    $inUse = array_map('inet_pton', array_filter(array_merge($dns, $monitors), 'is_ipaddr'));
+    foreach ($before as $target => $peer) {
+        $ipv6 = str_contains($target, ':');
+        $family = $ipv6 ? '-inet6' : '-inet';
+        if (in_array(inet_pton($target), $inUse, true) ||
+            in_array($target . ($ipv6 ? '/128' : '/32'), $static, true)) {
+            continue;
+        }
+        // A shared host route may have been replaced by another native service.
+        $route = shell_exec('/sbin/route -n get ' . $family . ' ' . escapeshellarg($target) . ' 2>/dev/null') ?? '';
+        if (preg_match('/^\s*flags:.*\bHOST\b/m', $route) &&
+            preg_match('/^\s*gateway:\s+(\S+)/m', $route, $match) && $match[1] === $peer) {
+            mwexecfm('/sbin/route -n delete -host %s %s %s', [$family, $target, $peer]);
+        }
+    }
+}
+
 function applyManagedWan(): void
 {
     // The native interface helpers consume the legacy array from config.inc.
@@ -307,7 +350,40 @@ function diagnostics(): array
     ];
 }
 
-function changeManagedWan(?bool $enabled, array $current, bool $global = false): void
+function stageSettings(string $action, array $args): void
+{
+    $config = Config::getInstance()->lock();
+    try {
+        $settings = new Settings();
+        if ($action === 'edit') {
+            [, $ipv6, $nat, $monitor4, $monitor6, $name6] = $args;
+            $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
+                'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6];
+            $plan = ManagedWan::editPlan($options, __NAMESPACE__ . '\\hasHostRoute');
+            foreach ($plan['gateways'] as $family => $change) {
+                $options["monitor$family"] = $change['monitor'];
+            }
+            $settings->pendingOptions = json_encode($options, JSON_THROW_ON_ERROR);
+        } elseif ($action === 'set-service') {
+            if ((string) $settings->managedGre !== '') {
+                $settings->deviceEnabled = ManagedWan::deviceEnabled() ? '1' : '0';
+            }
+            $settings->serviceEnabled = $args[1];
+        } else {
+            if ((string) $settings->managedGre === '') {
+                throw new InvalidArgumentException('There is no managed 5G WAN.');
+            }
+            $settings->deviceEnabled = $args[1];
+        }
+        $settings->pendingApply = '1';
+        $settings->serializeToConfig();
+        $config->save();
+    } finally {
+        $config->unlock();
+    }
+}
+
+function changeManagedWan(?bool $enabled, array $current, bool $global = false, array $options = []): void
 {
     $config = Config::getInstance();
     $settings = new Settings();
@@ -330,6 +406,9 @@ function changeManagedWan(?bool $enabled, array $current, bool $global = false):
     $config->lock();
     try {
         if ($managed) {
+            if ($options) {
+                ManagedWan::applyOptions($options, __NAMESPACE__ . '\\hasHostRoute');
+            }
             $device = ManagedWan::change($effective);
         } elseif (!$global) {
             throw new InvalidArgumentException('There is no managed 5G WAN.');
@@ -371,13 +450,14 @@ function main(array $args): int
     }
     $expected = match ($action) {
         'create' => 9,
-        'update-monitors' => 3,
+        'edit' => 6,
         'set-service', 'set-enabled' => 2,
         'boot', 'activate', 'remove', 'apply-managed', 'delete-managed' => 1,
         default => 0,
     };
     if ($expected === 0 || count($args) !== $expected ||
         ($action === 'create' && array_diff(array_slice($args, 2, 2), ['0', '1'])) ||
+        ($action === 'edit' && array_diff(array_slice($args, 1, 2), ['0', '1'])) ||
         (in_array($action, ['set-service', 'set-enabled'], true) && !in_array($args[1], ['0', '1'], true))) {
         throw new InvalidArgumentException('Invalid arguments for UniFi 5G WAN.');
     }
@@ -390,6 +470,8 @@ function main(array $args): int
     try {
         $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
         $managed = (string) (new Settings())->managedGre !== '';
+        $before = $managed && in_array($action, ['apply-managed', 'delete-managed', 'remove'], true)
+            ? managedMonitorRoutes() : [];
         if ($action === 'remove' && !$managed && !$current) {
             return 0;
         }
@@ -402,22 +484,22 @@ function main(array $args): int
             );
             echo "OK\n";
             return 0;
-        } elseif ($action === 'apply-managed' && ManagedWan::serviceEnabled() &&
-            ManagedWan::deviceEnabled() && !ManagedWan::enabled()) {
-            changeManagedWan(true, $current);
-        } elseif ($action === 'update-monitors') {
-            $config = Config::getInstance()->lock();
-            try {
-                ManagedWan::updateMonitors([4 => $args[1], 6 => $args[2]], __NAMESPACE__ . '\\hasHostRoute');
-                $config->save();
-            } finally {
-                $config->unlock();
+        } elseif (in_array($action, ['set-service', 'set-enabled', 'edit'], true)) {
+            stageSettings($action, $args);
+            echo "OK\n";
+            return 0;
+        } elseif ($action === 'apply-managed') {
+            $options = (new Settings())->pendingOptions();
+            if ($options) {
+                ManagedWan::editPlan($options, __NAMESPACE__ . '\\hasHostRoute');
             }
-        } elseif (in_array($action, ['set-service', 'set-enabled', 'delete-managed'], true) ||
-            ($action === 'remove' && $managed)) {
-            $enabled = in_array($action, ['delete-managed', 'remove'], true) ? null : $args[1] === '1';
+            if ($managed || $current) {
+                changeManagedWan(ManagedWan::serviceEnabled(), $current, global: true, options: $options);
+                $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
+            }
+        } elseif ($action === 'delete-managed' || ($action === 'remove' && $managed)) {
             try {
-                changeManagedWan($enabled, $current, $action === 'set-service');
+                changeManagedWan(null, $current);
             } catch (InvalidArgumentException $error) {
                 if ($action !== 'remove' || $error->getCode() !== ManagedWan::REFERENCED) {
                     throw $error;
@@ -429,8 +511,7 @@ function main(array $args): int
             $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
         }
 
-        $changed = in_array($action, ['update-monitors', 'apply-managed'], true) ||
-            ($managed && in_array($action, ['set-service', 'set-enabled'], true));
+        $changed = $action === 'apply-managed' && $managed;
         if ($changed && ManagedWan::enabled()) {
             applyManagedWan();
         }
@@ -451,15 +532,30 @@ function main(array $args): int
         }
         if ($current || $desired) {
             reconcile($current, $desired,
-                repair: in_array($action, ['set-service', 'set-enabled', 'boot', 'activate', 'apply-managed'], true));
+                repair: in_array($action, ['boot', 'activate', 'apply-managed'], true));
         }
         if ($changed || in_array($action, ['delete-managed', 'remove'], true)) {
             // Recompute routing and NAT from the saved native WAN state.
             run('/usr/local/etc/rc.routing_configure');
+            if ($before) {
+                removeRetiredMonitorRoutes($before);
+            }
         } elseif ($action === 'activate' && ManagedWan::enabled()) {
             reloadFilter();
         }
-        if ($changed || in_array($action, ['set-service', 'delete-managed'], true)) {
+        if ($action === 'apply-managed') {
+            $config = Config::getInstance()->lock();
+            try {
+                $settings = new Settings();
+                $settings->pendingApply = '';
+                $settings->pendingOptions = '';
+                $settings->serializeToConfig();
+                $config->save();
+            } finally {
+                $config->unlock();
+            }
+        }
+        if (in_array($action, ['apply-managed', 'delete-managed'], true)) {
             echo "OK\n";
         }
         return 0;
@@ -471,12 +567,14 @@ function main(array $args): int
 try {
     exit(main(array_slice($argv, 1)));
 } catch (Throwable $error) {
-    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'set-service', 'set-enabled', 'update-monitors', 'delete-managed'], true)) {
+    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'set-service', 'set-enabled', 'edit', 'delete-managed'], true)) {
         // The API needs actionable validation errors from configd's stdout.
         echo json_encode([
             'error' => $error->getMessage(),
             'field' => match ($error instanceof InvalidArgumentException ? $error->getCode() : 0) {
                 1 => 'modem',
+                2 => 'nat',
+                3 => 'name6',
                 4 => 'monitor4',
                 6 => 'monitor6',
                 default => '',
