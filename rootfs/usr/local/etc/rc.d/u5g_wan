@@ -7,21 +7,14 @@
 name=u5g_wan
 rcvar=u5g_wan_enable
 u5g_wan_enable=YES
-
 command=/usr/sbin/daemon
 pidfile=/var/run/u5g-wan/supervisor.pid
 start_precmd=u5g_wan_prepare
 
 u5g_wan_prepare() {
-    config=/usr/local/etc/u5g-wan.json
-    device=$(/usr/local/bin/python3 -c 'import json,sys; data = json.load(open(sys.argv[1])); print(data["device"] if data.get("enabled", True) else "")' "$config") ||
-        return 1
-    printf '%s\n' "$device" | grep -Eq '^gre[0-9]+$' || return 1
-    install -d -o root -g wheel -m 755 /var/run/u5g-wan /var/db/u5g-wan
-    client_config=/var/run/u5g-wan/client.conf
-    cat /usr/local/libexec/u5g-wan/dhcpcd.conf > "$client_config"
-    printf 'interface %s\n  ia_pd 13 -\n' "$device" >> "$client_config"
-    command_args="-f -r -R 5 -P $pidfile -S -T u5g-wan /usr/local/libexec/u5g-wan/dhcpcd -B -6 -f $client_config $device"
+    test -s /usr/local/etc/u5g-wan.json || return 1
+    install -d -o root -g wheel -m 755 /var/run/u5g-wan
+    command_args="-f -r -R 5 -P $pidfile -S -T u5g-wan /usr/local/libexec/u5g-wan/lease-event"
 }
 
 run_rc_command "$1"

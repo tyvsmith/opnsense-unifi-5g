@@ -1,192 +1,140 @@
 #!/usr/local/bin/python3
 
-import fcntl
-import hashlib
 import ipaddress
 import json
-import os
 import pathlib
-import re
 import shlex
 import subprocess
+import sys
 import time
-from typing import NamedTuple
 
 SETTINGS = pathlib.Path("/usr/local/etc/u5g-wan.json")
-STATE = pathlib.Path("/var/run/u5g-wan/address")
-LOCK = STATE.with_name("lease.lock")
-DUID = pathlib.Path("/var/db/u5g-wan/duid")
-IFCONFIG = "/sbin/ifconfig"
 PF = "/sbin/pfctl"
 PLUGIN = "/usr/local/sbin/pluginctl"
 CONFIG = "/usr/local/sbin/configctl"
 GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
-BOUND = {"BOUND6", "RENEW6", "REBIND6", "REBOOT6"}
-LOST = {"EXPIRE6", "STOP6", "RELEASE6", "NOCARRIER", "DEPARTED"}
 
 
 def run(*args):
     return subprocess.check_output(args, text=True, timeout=25).strip()
 
 
-def is_public(address):
-    return address in GLOBAL_UNICAST and address.is_global and not address.scope_id
-
-
-class PrefixLease(NamedTuple):
-    address: ipaddress.IPv6Address
-    preferred: int
-    valid: int
-
-
-def delegated_lease(environment, identity):
-    iid = int.from_bytes(hashlib.blake2b(identity, digest_size=8).digest(), "big") or 1
-    leases = []
-    for key, prefix in environment.items():
-        if not re.fullmatch(r"new_dhcp6_ia_pd[0-9]+_prefix[0-9]+", key):
+def active_address(output):
+    addresses = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if fields[:1] != ["inet6"] or fields[2:4] != ["prefixlen", "128"]:
             continue
-        try:
-            length = int(environment[f"{key}_length"])
-            preferred = int(environment[f"{key}_pltime"])
-            valid = int(environment[f"{key}_vltime"])
-            network = ipaddress.IPv6Network(f"{prefix}/{length}")
-        except (KeyError, ValueError):
+        if {"tentative", "duplicated", "deprecated", "detached"}.intersection(fields):
             continue
-        if length != 64 or not 0 < preferred <= valid <= 0xffffffff:
-            continue
-        address = ipaddress.IPv6Address(int(network.network_address) | iid)
-        if is_public(address):
-            leases.append(PrefixLease(address, preferred, valid))
-    return max(leases, key=lambda lease: (lease.preferred, lease.valid), default=None)
+        address = ipaddress.IPv6Address(fields[1])
+        if address in GLOBAL_UNICAST and address.is_global and not address.scope_id:
+            addresses.add(str(address))
+    return next(iter(addresses)) if len(addresses) == 1 else None
 
 
-def configure_address(device, lease, state, command=run):
-    previous = state.read_text() if state.exists() else None
-    address = str(lease.address) if lease else None
-    if previous and previous != address:
-        try:
-            command(IFCONFIG, device, "inet6", previous, "delete")
-        except subprocess.CalledProcessError:
-            # The kernel may already have removed the expired address.
-            if device in command(IFCONFIG, "-l").split() and previous in command(IFCONFIG, device).split():
-                raise
-    if address is None:
-        state.unlink(missing_ok=True)
-        return
-    if address != previous:
-        # Record ownership before installing the address so withdrawal can retry after interruption.
-        temporary = state.with_suffix(".new")
-        temporary.write_text(address)
-        temporary.replace(state)
-    command(IFCONFIG, device, "inet6", address, "prefixlen", "128",
-            "pltime", str(lease.preferred), "vltime", str(lease.valid), "alias")
+def poll_address(device, command=run):
+    output = command("/sbin/ifconfig", "-L", device)
+    if any(line.strip().startswith("nd6 options=") and "IFDISABLED" in line for line in output.splitlines()):
+        # Core can disable IPv6 while rebuilding an IPv4 GRE after a parent reconfigure.
+        command("/sbin/ifconfig", device, "inet6", "-ifdisabled", "auto_linklocal")
+        return None  # Recheck address usability after duplicate address detection.
+    return active_address(output)
 
 
 def monitor_source(gateway, command):
-    # Native gateway status reports the next hop, so inspect the named monitor's bind address.
     try:
         pid = pathlib.Path(f"/var/run/dpinger_{gateway}.pid").read_text().strip()
         args = shlex.split(command("/bin/ps", "-ww", "-p", str(int(pid)), "-o", "command="))
         if pathlib.Path(args[0]).name == "dpinger" and args[args.index("-i") + 1] == gateway:
-            return ipaddress.IPv6Address(args[args.index("-B") + 1])
+            return str(ipaddress.IPv6Address(args[args.index("-B") + 1]))
     except (FileNotFoundError, subprocess.CalledProcessError, ValueError, IndexError):
         pass
     return None
 
 
-def refresh_policy(gateway, command, pause):
-    for attempt in range(3):
-        try:
-            result = command(CONFIG, "u5gwan", "refresh", gateway)
-            if result != "OK":
-                raise RuntimeError(f"Gateway policy refresh failed for {gateway}: {result}")
-            return
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            if attempt == 2:
-                raise
-            pause(1)
+def refresh_policy(gateway, command):
+    if command(CONFIG, "u5gwan", "refresh", gateway) != "OK":
+        raise RuntimeError(f"Gateway policy refresh failed for {gateway}")
 
 
-def withdraw_alias(alias, command):
-    try:
-        command(PF, "-t", alias, "-T", "flush")
-    except subprocess.CalledProcessError:
-        # The operator may have deleted the native alias before retiring the WAN.
-        if alias in command(PF, "-s", "Tables").split():
-            raise
+class MonitorRetry:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.pending = None
+        self.restart_at = 0
+
+    def confirmed(self, address, source):
+        mismatch = (address, source)
+        confirmed = self.pending == mismatch
+        self.pending = mismatch
+        return confirmed
+
+    def can_restart(self):
+        now = self.clock()
+        if now < self.restart_at:
+            return False
+        self.restart_at = now + 30
+        return True
 
 
-def apply(settings, reason, device, lease, state, command=run, pause=time.sleep):
-    if device != settings.get("device") or reason not in BOUND | LOST:
-        return
-    if reason in BOUND and settings.get("enabled") is False:
-        return
-    lease = lease if reason in BOUND and lease and is_public(lease.address) else None
-    address = lease.address if lease else None
+def sync(settings, address, command=run, retry=None):
     gateway = settings["gateway"]
-    alias = (PF, "-t", settings["alias"], "-T")
-    if address is None:
-        try:
-            withdraw_alias(settings["alias"], command)
-        finally:
-            try:
-                configure_address(device, None, state, command)
-            finally:
-                command(PLUGIN, "-s", "dpinger", "stop", gateway)
-        refresh_policy(gateway, command, pause)
-        return
-
-    current = command(*alias, "show").split()
-    bound = monitor_source(gateway, command) == address
-    published = current in ([str(address)], [f"{address}/128"])
-    if current and not (bound and published):
-        command(*alias, "flush")
+    alias = settings["alias"]
+    table = (PF, "-t", alias, "-T")
     try:
-        configure_address(device, lease, state, command)
-    except (OSError, subprocess.SubprocessError):
-        if bound and published:
-            command(*alias, "flush")
-        raise
-    if bound and published:
+        published = command(*table, "show").split()
+    except subprocess.CalledProcessError:
+        if address is not None or alias in command(PF, "-s", "Tables").split():
+            raise
+        published = []
+    source = monitor_source(gateway, command)
+
+    if address == source:
+        if retry:
+            retry.pending = None
+        if address and published in ([address], [f"{address}/128"]):
+            return
+    elif retry and not retry.confirmed(address, source):
         return
-    if not bound:
-        command(PLUGIN, "-s", "dpinger", "restart", gateway)
-    # A rebind can leave the watcher holding its previous status. Refresh policy after a new sample.
-    for attempt in range(12):
-        if monitor_source(gateway, command) == address:
-            status = json.loads(command(CONFIG, "interface", "gateways", "status")).get(gateway, {})
-            if status.get("loss") not in {None, "~"}:
-                refresh_policy(gateway, command, pause)
-                command(*alias, "replace", str(address))
-                return
-        elif attempt in (1, 4):
-            # Core skips tentative IPv6 addresses while duplicate address detection runs.
+    if published:
+        command(*table, "flush")
+    if address is None:
+        if source is not None:
+            command(PLUGIN, "-s", "dpinger", "stop", gateway)
+        if published or source is not None:
+            refresh_policy(gateway, command)
+        return
+    if source != address:
+        if retry is None or retry.can_restart():
             command(PLUGIN, "-s", "dpinger", "restart", gateway)
-        if attempt < 11:
-            pause(1)
-    raise RuntimeError(f"Gateway monitor {gateway} did not sample from the leased address")
+        return
+    status = json.loads(command(CONFIG, "interface", "gateways", "status")).get(gateway, {})
+    if status.get("loss") not in (None, "~"):
+        refresh_policy(gateway, command)
+        command(*table, "replace", address)
 
 
 def main():
-    event = os.getenv("reason")
-    if event not in BOUND | LOST:
+    settings = json.loads(SETTINGS.read_text())
+    if sys.argv[1:] == ["withdraw"]:
+        sync(settings, None)
         return
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with LOCK.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    retry = MonitorRetry()
+    log_at = 0
+    while True:
         try:
-            settings = json.loads(SETTINGS.read_text())
-        except FileNotFoundError:
-            return
-        device = os.getenv("interface")
-        if device != settings.get("device"):
-            return
-        try:
-            identity = DUID.read_bytes() if event in BOUND else b""
-        except FileNotFoundError:
-            identity = b""
-        lease = delegated_lease(os.environ, identity) if identity else None
-        apply(settings, event, device, lease, STATE)
+            try:
+                address = poll_address(settings["device"])
+            except subprocess.CalledProcessError:
+                address = None
+            sync(settings, address, retry=retry)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            now = time.monotonic()
+            if now >= log_at:
+                print(error, file=sys.stderr)
+                log_at = now + 30
+        time.sleep(2)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,4 @@
+#!/bin/sh
+# The modem can send DNS options even when the client does not request them.
+unset new_domain_name_servers new_domain_name
+exec /usr/local/opnsense/scripts/interfaces/dhcp6c_script.sh

@@ -46,33 +46,6 @@ class Settings extends BaseModel
             (string) ((new Alias())->getNodeByReference("aliases.alias.$uuid")?->name ?? '');
     }
 
-    public function rememberManagedReferences(): bool
-    {
-        if ((string) $this->managedGre === '' || (string) $this->managedGateway !== '' ||
-            (string) $this->gateway === '' || (string) $this->alias === '') {
-            return false;
-        }
-        $device = ManagedWan::device();
-        $interface = $device !== '' ? ManagedWan::enabledAssignment($device) : null;
-        if ($interface === null) {
-            return false;
-        }
-        foreach ((new Gateways())->gateway_item->iterateItems() as $gateway) {
-            if ((string) $gateway->name !== (string) $this->gateway ||
-                (string) $gateway->interface !== $interface || (string) $gateway->ipprotocol !== 'inet6') {
-                continue;
-            }
-            foreach ((new Alias())->aliases->alias->iterateItems() as $alias) {
-                if ((string) $alias->name === (string) $this->alias && (string) $alias->type === 'external') {
-                    $this->managedGateway = (string) $gateway->getAttribute('uuid');
-                    $this->managedAlias = (string) $alias->getAttribute('uuid');
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     public function clearRetired(): void
     {
         if ((string) $this->enabled === '1' || (string) $this->managedGre === '' || ManagedWan::device() !== '') {
@@ -96,12 +69,10 @@ class Settings extends BaseModel
             throw new \InvalidArgumentException('Choose a monitored GRE IPv6 gateway and a dedicated External alias');
         }
         return [
-            'enabled' => true,
             'gateway' => $name,
             'alias' => $alias,
             'device' => $gateway['if'],
             'interface' => $gateway['interface'],
-            'peer' => explode('%', $gateway['gateway'])[0],
         ];
     }
 }
