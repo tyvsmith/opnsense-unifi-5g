@@ -293,7 +293,7 @@ $(function () {
                     <td>
                         <input type="checkbox" id="u5g-service" disabled>
                         <div class="hidden" data-for="help_for_u5g-service">
-                            {{ lang._('Pauses all devices when cleared and keeps their settings.') }}
+                            {{ lang._('Clear and apply to pause the 5G WAN and keep its settings.') }}
                         </div>
                     </td>
                 </tr>

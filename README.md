@@ -28,7 +28,7 @@ Run these commands in the extracted artifact directory with one package file.
 2. Click **+**, then enter the modem's LAN IPv4 address or select a matching
    DHCP lease or reservation. The plugin finds the modem-facing interface
    from the route to that address.
-3. Save the device and click **Apply**. IPv6 and outbound NAT default to on. **Advanced mode**
+3. Save the device and click **Apply**. IPv6 and Source NAT default to on. **Advanced mode**
    lets you turn either off or set interface, gateway, and monitor values.
    Blank names use `WAN_U5G` with `_V4` or `_V6` for the gateways.
 4. Configure routing or failover in OPNsense and verify from a client routed
@@ -46,7 +46,7 @@ The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
 match the modem's GRE configuration and must be free in your network.
 Remove a matching existing tunnel and its references before setup.
 
-### Outbound NAT and IPv6
+### Source NAT and IPv6
 
 | OPNsense mode | IPv4 through 5G | IPv6 through 5G |
 | --- | --- | --- |
@@ -54,8 +54,9 @@ Remove a matching existing tunnel and its references before setup.
 | Hybrid | OPNsense generates NAT | The plugin can add NAT66 |
 | Manual | The plugin can add IPv4 NAT | The plugin can add NAT66 |
 
-The NAT checkbox adds rules for forwarded traffic as shown above. Use native
-rules for narrower policies. If you write your own NAT66 rule, use the
+Set the mode under **Firewall → NAT → Source NAT**. The plugin’s **Source NAT**
+checkbox controls its rules for forwarded traffic. OPNsense continues generating
+IPv4 rules in Automatic and Hybrid modes. Use native rules for narrower policies. If you write your own NAT66 rule, use the
 dedicated lease alias as the translation target.
 
 The modem-facing network and your other WAN can be IPv4-only. The IPv6 lease
@@ -83,7 +84,7 @@ a plugin or firmware update.
 
 Clear the device's **Enabled** checkbox and click **Apply** to pause it.
 Disabling the plugin and applying pauses the device and preserves its setting.
-Use **Edit** and **Apply** to change IPv6, outbound NAT, or monitor targets.
+Use **Edit** and **Apply** to change IPv6, Source NAT, or monitor targets.
 Turning off IPv6 keeps its gateway and alias so existing references survive.
 If the modem LAN address changes, update it in **Edit**, then click **Apply**.
 The 5G link reconnects while its interface and gateway names stay in place.

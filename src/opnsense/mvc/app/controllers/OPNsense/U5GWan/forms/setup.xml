@@ -17,14 +17,14 @@
         <id>u5g-ipv6</id>
         <label>IPv6</label>
         <type>checkbox</type>
-        <help>Request an IPv6 address from the modem.</help>
+        <help>Request a single WAN IPv6 address from the modem over GRE.</help>
         <advanced>true</advanced>
     </field>
     <field>
         <id>u5g-nat</id>
-        <label>Outbound NAT</label>
+        <label>Source NAT</label>
         <type>checkbox</type>
-        <help>Automatic mode provides IPv4 NAT. IPv6 NAT requires Hybrid or Manual mode under Firewall → NAT → Outbound.</help>
+        <help>Manage Source NAT rules for forwarded 5G traffic. Automatic and Hybrid modes generate IPv4 rules in OPNsense. Plugin-managed IPv6 rules require Hybrid or Manual mode under Firewall → NAT → Source NAT.</help>
         <advanced>true</advanced>
     </field>
     <field>

@@ -80,8 +80,8 @@ class ManagedWan
     public static function natError(string $mode, bool $ipv6): ?string
     {
         return match (true) {
-            $mode === 'disabled' => gettext('Outbound NAT is disabled. Change the mode under Firewall → NAT → Outbound, or clear Outbound NAT.'),
-            $ipv6 && $mode === 'automatic' => gettext('IPv6 outbound NAT requires Hybrid or Manual mode under Firewall → NAT → Outbound. Change the mode or clear Outbound NAT.'),
+            $mode === 'disabled' => gettext('Source NAT is disabled. Change the mode under Firewall → NAT → Source NAT, or clear Source NAT.'),
+            $ipv6 && $mode === 'automatic' => gettext('IPv6 Source NAT requires Hybrid or Manual mode under Firewall → NAT → Source NAT. Change the mode or clear Source NAT.'),
             default => null,
         };
     }
@@ -470,7 +470,7 @@ class ManagedWan
         $assignment = $interfaces->addChild($interface);
         $assignment->if = $device;
         $assignment->descr = $description;
-        // Native automatic outbound NAT uses the gateway associated with the assignment.
+        // Native automatic Source NAT uses the gateway associated with the assignment.
         $assignment->gateway = $gateway;
         $assignment->enable = '1';
         $assignment->lock = '1';
@@ -579,7 +579,7 @@ class ManagedWan
                     (string) $rule->target === $target && in_array($family, ['inet', 'inet6'], true)) {
                     $field = $family === 'inet6' ? 'managedNat6' : 'managedNat4';
                     if ((string) $settings->$field !== '') {
-                        throw new InvalidArgumentException('Multiple outbound NAT rules match the saved 5G WAN.');
+                        throw new InvalidArgumentException('Multiple Source NAT rules match the saved 5G WAN.');
                     }
                     $settings->$field = $id;
                 }
