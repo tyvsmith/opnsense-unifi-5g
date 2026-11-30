@@ -24,9 +24,9 @@ Run these commands in the extracted artifact directory with one package file.
 
 ## Set up the WAN
 
-1. Open **Services → UniFi 5G Max WAN**. Enter the modem's LAN IPv4 address.
-   Leave **Modem-facing interface** on **Automatic**, or select the assigned
-   interface that has the direct route to the modem.
+1. Open **Services → UniFi 5G Max WAN**. Enter the modem's LAN IPv4 address, or
+   select the **Modem-facing interface** to search its Dnsmasq or Kea leases.
+   For manual entry, **Automatic** uses the direct route to the modem.
 2. Leave **Provision IPv6** on for dual stack, or turn it off for IPv4 only.
    Choose whether to enable the gateways during setup and add outbound NAT.
 3. Click **Preview 5G WAN**, review the routes and NAT, then click **Apply 5G WAN**.

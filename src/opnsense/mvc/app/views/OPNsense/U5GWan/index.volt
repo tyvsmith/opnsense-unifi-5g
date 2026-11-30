@@ -1,6 +1,63 @@
 <script>
 $(function () {
     var confirmedSetup = null;
+    var modem = $('#u5g-modem');
+    var leases = new Map();
+
+    // The widget otherwise handles Tab as a selection key.
+    modem.on('keydown', function (event) {
+        if (event.key === 'Tab' || event.keyCode === 9) {
+            modem.typeahead('hide');
+        }
+    }).typeahead({
+        autoSelect: false,
+        minLength: 0,
+        showHintOnFocus: true,
+        source: function () {
+            var now = Date.now() / 1000;
+            return Array.from(leases.values()).filter(function (lease) {
+                return !lease.expire || lease.expire > now;
+            });
+        },
+        displayText: function (lease) {
+            return typeof lease === 'string' ? lease : [lease.address, lease.hostname, lease.hwaddr]
+                .filter(Boolean).join(' · ');
+        },
+        updater: function (lease) {
+            return lease.address;
+        }
+    }).on('input', function () {
+        modem.typeahead('lookup');
+    });
+
+    $('#u5g-parent').on('change', function () {
+        var parent = $(this).val();
+        var scopedLeases = new Map();
+        leases = scopedLeases;
+        modem.typeahead('hide');
+        if (!parent || parent === 'auto') {
+            return;
+        }
+
+        [
+            '/api/dnsmasq/leases/search/',
+            '/api/kea/leases4/search/'
+        ].forEach(function (endpoint) {
+            ajaxCall(endpoint, {selected_interfaces: [parent], selected_protocol: 'ipv4'}, function (data) {
+                if (leases !== scopedLeases) {
+                    return;
+                }
+                (data?.rows || []).forEach(function (lease) {
+                    if (lease.if_name === parent && (lease.state === undefined || lease.state === 0)) {
+                        scopedLeases.set(lease.address, lease);
+                    }
+                });
+                if (modem.is(':focus')) {
+                    modem.typeahead('lookup');
+                }
+            });
+        });
+    });
 
     function options(element, values, selection) {
         var placeholder = element.data('placeholder');
@@ -22,6 +79,9 @@ $(function () {
                 $('<option>').val(entry[0]).text(entry[1] + ' (' + entry[0] + ')').appendTo(parents);
             });
             parents.val(Object.hasOwn(data.parents, selection) ? selection : 'auto');
+            if (parents.val() !== selection) {
+                parents.trigger('change');
+            }
             options($('#u5g-gateway'), data.gateways, data.settings.gateway);
             options($('#u5g-alias'), data.aliases, data.settings.alias);
             $('#u5g-create-panel').toggle(!data.managed && !data.enabled);
@@ -190,14 +250,20 @@ $(function () {
     <div id="u5g-create-panel" style="display: none;">
         <table class="table table-striped">
             <tr>
-                <th><label for="u5g-modem">{{ lang._('Modem LAN IPv4 address') }}</label></th>
-                <td><input id="u5g-modem" class="form-control" type="text" inputmode="decimal"></td>
-            </tr>
-            <tr>
                 <th><label for="u5g-parent">{{ lang._('Modem-facing interface') }}</label></th>
                 <td><select id="u5g-parent" class="form-control" data-automatic="{{ lang._('Automatic') }}">
                     <option value="auto">{{ lang._('Automatic') }}</option>
                 </select></td>
+            </tr>
+            <tr>
+                <th><label for="u5g-modem">{{ lang._('Modem LAN IPv4 address') }}</label></th>
+                <td style="position: relative;">
+                    <input id="u5g-modem" class="form-control" type="text" autocomplete="off"
+                        spellcheck="false" aria-describedby="u5g-modem-help">
+                    <span id="u5g-modem-help" class="help-block">
+                        {{ lang._('Enter an IPv4 address or select an interface to search its DHCP leases by hostname, IP, or MAC.') }}
+                    </span>
+                </td>
             </tr>
             <tr>
                 <th><label for="u5g-ipv6">{{ lang._('Provision IPv6') }}</label></th>
