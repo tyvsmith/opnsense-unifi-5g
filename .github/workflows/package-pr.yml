@@ -1,0 +1,14 @@
+name: Pull request package
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/build-package.yml
+    with:
+      channel: pr
+      candidate: '0'

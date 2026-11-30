@@ -17,6 +17,11 @@ To test the native plugin build, copy `src/`, `Makefile`, `pkg-descr`, and the
 `+*` hooks into `net/u5g-wan` in a matching OPNsense plugins checkout and run
 `make package` there. The native build uses the OPNsense repository package origin.
 
+GitHub Actions builds FreeBSD amd64 packages for pull requests and for each push
+to `main`. Download the package and `SHA256SUMS` from the workflow run artifacts.
+PR builds use `.rc.0`. Main builds use `.rc.<run number>` and the artifact name
+includes the source commit.
+
 ## Add a 5G WAN
 
 1. Open **Services → UniFi 5G Max WAN** and enter the modem's reserved LAN IPv4 address.
