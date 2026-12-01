@@ -184,7 +184,8 @@ $(function () {
             const gateway = row?.gateways[family];
             const stagedName = family === 6 && row?.draft.name6 !== 'auto' ? row?.draft.name6 : '';
             field('name' + family).val(gateway?.name || stagedName || '').prop('readonly', Boolean(gateway) || (edit && family === 4));
-            field('monitor' + family).val(row?.draft['monitor' + family] || gateway?.monitor || '');
+            const stagedMonitor = row?.draft['monitor' + family];
+            field('monitor' + family).val(stagedMonitor && stagedMonitor !== 'auto' ? stagedMonitor : gateway?.monitor || '');
         });
         $('#u5g-locked').toggleClass('hidden', !edit);
         notify(modalError, '');
