@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import unittest
 from pathlib import Path
+import tempfile
 from unittest.mock import Mock, patch
 
 path = Path(__file__).resolve().parents[1] / "src/libexec/u5g-wan/lease-event"
@@ -9,6 +10,30 @@ loader = importlib.machinery.SourceFileLoader("lease", str(path))
 spec = importlib.util.spec_from_loader("lease", loader)
 lease = importlib.util.module_from_spec(spec)
 loader.exec_module(lease)
+
+
+class MonitorRouteTests(unittest.TestCase):
+    monitor = {"target": "198.18.1.2", "device": "gre1"}
+
+    def test_accepts_only_the_interface_route(self):
+        command = Mock(return_value="interface: gre1\n flags: <UP,HOST,STATIC>")
+        lease.pin_monitor(self.monitor, command)
+        self.assertEqual(command.call_count, 1)
+        command.return_value = "interface: gre0\n flags: <UP,GATEWAY,HOST,STATIC>"
+        with self.assertRaisesRegex(RuntimeError, "already has a host route"):
+            lease.pin_monitor(self.monitor, command)
+
+    def test_restores_a_missing_route(self):
+        command = Mock(side_effect=["interface: vtnet0\n flags: <UP,GATEWAY,STATIC>", ""])
+        lease.pin_monitor(self.monitor, command)
+        command.assert_called_with("/sbin/route", "-n", "add", "-host", "-inet", "198.18.1.2", "-iface", "gre1")
+
+    def test_ipv4_only_runtime_has_no_leases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / "settings.json"
+            settings.write_text('{"leases":[],"monitors":[]}')
+            with patch.object(lease, "SETTINGS", settings):
+                self.assertEqual(lease.load_settings()["leases"], {})
 
 
 class NativeLeaseTests(unittest.TestCase):

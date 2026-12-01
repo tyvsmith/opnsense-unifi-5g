@@ -28,6 +28,18 @@ foreach ([
         expect(str_contains($e->getMessage(), $message), $e->getMessage());
     }
 }
+$first = ['greif' => 'gre0', 'remote-addr' => '192.0.2.30',
+    'tunnel-local-addr' => ManagedWan::LOCAL, 'tunnel-remote-addr' => ManagedWan::PEER];
+$second = ManagedWan::plan('192.0.2.31', 'opt1', true, true, 'hybrid', [$first], [], ['opt1'], ['gre0']);
+expect($second['device'] === 'gre1', 'Allocate a separate GRE for a second managed modem');
+foreach ([['192.0.2.31', []], ['192.0.2.30', ['gre0']]] as [$modem, $managed]) {
+    try {
+        ManagedWan::plan($modem, 'opt1', true, true, 'hybrid', [$first], [], ['opt1'], $managed);
+        throw new RuntimeException('Accepted a conflicting GRE');
+    } catch (InvalidArgumentException) {
+    }
+}
+
 $available = ['1.1.1.1', '8.8.8.8', '208.67.222.222'];
 $occupied = static fn (string $address): bool => !in_array($address, $available, true) || $address === '8.8.8.8';
 expect(

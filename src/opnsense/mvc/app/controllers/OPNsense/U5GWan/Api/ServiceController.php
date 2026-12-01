@@ -16,44 +16,54 @@ class ServiceController extends ApiControllerBase
         $settings = new Settings();
         $config = Config::getInstance()->object();
         $backend = new Backend();
-        $row = null;
+        $rows = [];
         $networks = [];
         $enabled = ManagedWan::serviceEnabled();
-        $draft = $settings->pendingOptions();
-        if ((string) $settings->managedGre !== '') {
-            $tunnel = ManagedWan::tunnel();
-            $device = $tunnel['greif'] ?? '';
-            $assignment = ManagedWan::assignment($device);
+        $diagnostics = [];
+        if (array_filter($settings->devices(), static fn ($device) => $device->appliedEnabled())) {
+            $diagnostics = json_decode($backend->configdRun('u5gwan diagnostics'), true) ?? [];
+        }
+        foreach ($settings->devices() as $id => $saved) {
+            $draft = $saved->pendingOptions();
+            $tunnel = ManagedWan::tunnel($saved);
+            $creation = $saved->pendingCreate();
+            $device = $saved->greInterface();
+            $assignment = $saved->assignment();
             $gateways = new Gateways();
             $row = [
-                'wan' => (string) ($config->interfaces->{$assignment}->descr ?? $device),
-                'modem' => $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
-                'enabled' => ManagedWan::deviceEnabled(),
-                'ipv6' => $draft['ipv6'] ?? $settings->ipv6Enabled(),
-                'nat' => $draft['nat'] ?? $settings->natEnabled(),
+                'id' => $id,
+                'wan' => $creation['description'] ?? (string) ($config->interfaces->{$assignment}->descr ?? $device),
+                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
+                'enabled' => $saved->configuredEnabled(),
+                'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
+                'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
                 'draft' => $draft,
                 'gateways' => [],
-                'status' => gettext('Disabled'),
+                'status' => $creation ? gettext('Apply required') : gettext('Disabled'),
             ];
-            foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-                $id = (string) $settings->$field;
-                $gateway = $id !== '' ? $gateways->getNodeByReference("gateway_item.$id") : null;
+            foreach ([4, 6] as $family) {
+                $gateway = $saved->gateway($family, $gateways);
                 if ($gateway !== null) {
                     $row['gateways'][$family] = [
                         'name' => (string) $gateway->name, 'monitor' => (string) $gateway->monitor,
                     ];
                 }
             }
-            if (ManagedWan::enabled()) {
-                $diagnostics = json_decode($backend->configdRun('u5gwan diagnostics'), true) ?? [];
+            foreach ($creation['gateways'] ?? [] as $name => $gateway) {
+                $family = $gateway['family'] === 'inet' ? 4 : 6;
+                $row['gateways'][$family] = ['name' => $name, 'monitor' => $gateway['monitor']];
+            }
+            if ($saved->appliedEnabled()) {
+                $status = $diagnostics[$id] ?? [];
                 $row['status'] = match (true) {
-                    empty($diagnostics['configured']) || !ManagedWan::enabled() => gettext('Apply required'),
-                    $settings->ipv6Enabled() && empty($diagnostics['aliasReady']) => gettext('Waiting for IPv6'),
+                    empty($status['configured']) => gettext('Apply required'),
+                    $saved->ipv6Enabled() && empty($status['aliasReady']) => gettext('Waiting for IPv6'),
                     default => gettext('Configured'),
                 };
             }
+            $rows[] = $row;
         }
-        if ($enabled || $row !== null) {
+        if ($enabled || $rows) {
             $interfaces = json_decode($backend->configdRun('interface list ifconfig'), true) ?? [];
             foreach ($config->interfaces->children() as $name => $interface) {
                 $device = (string) $interface->if;
@@ -66,7 +76,8 @@ class ServiceController extends ApiControllerBase
         return [
             'enabled' => $enabled,
             'pendingApply' => (string) $settings->pendingApply === '1',
-            'row' => $row,
+            'rows' => $rows,
+            'allowMultiple' => $settings->multiple(),
             'networks' => $networks,
             'nat4Error' => ManagedWan::natError($mode, false),
             'nat6Error' => ManagedWan::natError($mode, true),
@@ -124,7 +135,11 @@ class ServiceController extends ApiControllerBase
         if (array_diff([$ipv6, $nat], ['0', '1'])) {
             return ['status' => 'failed'];
         }
-        $args = [$ipv6, $nat];
+        $id = $this->deviceId();
+        if ($id === null) {
+            return ['status' => 'failed'];
+        }
+        $args = [$id, $ipv6, $nat];
         foreach (['monitor4' => FILTER_FLAG_IPV4, 'monitor6' => FILTER_FLAG_IPV6] as $field => $flag) {
             $value = $field === 'monitor6' && $ipv6 === '0' ? '' : trim((string) $this->request->getPost($field));
             if ($value !== '' && !filter_var($value, FILTER_VALIDATE_IP, $flag)) {
@@ -152,7 +167,9 @@ class ServiceController extends ApiControllerBase
 
     public function deleteAction(): array
     {
-        return $this->request->isPost() ? $this->applyManaged('u5gwan delete-managed') : ['status' => 'failed'];
+        $id = $this->deviceId();
+        return $this->request->isPost() && $id !== null ?
+            $this->applyManaged("u5gwan delete-managed $id") : ['status' => 'failed'];
     }
 
     private function error(string $field, string $message): array
@@ -181,10 +198,25 @@ class ServiceController extends ApiControllerBase
         return $this->setToggle('set-service');
     }
 
+    public function setMultipleAction(): array
+    {
+        return $this->setToggle('set-multiple');
+    }
+
+    private function deviceId(): ?string
+    {
+        $id = (string) $this->request->getPost('id');
+        return preg_match('/^[a-f0-9-]{36}$/D', $id) ? $id : null;
+    }
+
     private function setToggle(string $action): array
     {
         $enabled = (string) $this->request->getPost('enabled');
-        return $this->request->isPost() && in_array($enabled, ['0', '1'], true) ?
-            $this->applyManaged("u5gwan $action $enabled") : ['status' => 'failed'];
+        $id = $action === 'set-enabled' ? $this->deviceId() : '';
+        if (!$this->request->isPost() || $id === null || !in_array($enabled, ['0', '1'], true)) {
+            return ['status' => 'failed'];
+        }
+        $args = $id === '' ? $enabled : "$id $enabled";
+        return $this->applyManaged("u5gwan $action $args");
     }
 }

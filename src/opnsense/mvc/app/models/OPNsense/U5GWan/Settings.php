@@ -2,83 +2,43 @@
 
 namespace OPNsense\U5GWan;
 
+use InvalidArgumentException;
 use OPNsense\Base\BaseModel;
-use OPNsense\Firewall\Alias;
-use OPNsense\Routing\Gateways;
 
 class Settings extends BaseModel
 {
-    public function gatewayName(): string
+    public function devices(): array
     {
-        return (string) ((new Gateways())->getNodeByReference(
-            'gateway_item.' . (string) $this->managedGateway
-        )?->name ?? '');
-    }
-
-    public function usesSavedNat(): bool
-    {
-        return (string) $this->managedAlias !== '' || (string) $this->managedNat4 !== '' ||
-            (string) $this->managedNat6 !== '';
-    }
-
-    public function leaseTable(): string
-    {
-        if ((string) $this->managedAlias !== '') {
-            $alias = (new Alias())->getNodeByReference('aliases.alias.' . (string) $this->managedAlias);
-            return (string) ($alias?->type ?? '') === 'external' && (string) $alias->enabled === '1'
-                ? (string) $alias->name : '';
+        $devices = [];
+        foreach ($this->devices->device->iterateItems() as $id => $node) {
+            $devices[$id] = new Device($id, $node);
         }
-        $interface = ManagedWan::assignment(ManagedWan::device()) ?? '';
-        return preg_match('/^opt[0-9]+$/D', $interface) ? "__u5g_{$interface}_lease" : '';
+        return $devices;
     }
 
-    public function ipv6Enabled(): bool
+    public function device(string $id): Device
     {
-        return (string) $this->ipv6Enabled !== '' ? (string) $this->ipv6Enabled === '1' :
-            (string) $this->managedGateway !== '';
+        return $this->devices()[$id] ?? throw new InvalidArgumentException('The saved device no longer exists.');
     }
 
-    public function natEnabled(): bool
+    public function addDevice(): Device
     {
-        return (string) $this->natEnabled !== '' ? (string) $this->natEnabled === '1' :
-            (string) $this->managedNat4 !== '' || (string) $this->managedNat6 !== '';
+        $node = $this->devices->device->Add();
+        return new Device((string) $node->getAttribute('uuid'), $node);
     }
 
-    public function pendingOptions(): array
+    public function multiple(): bool
     {
-        return json_decode((string) $this->pendingOptions, true) ?: [];
+        return (string) $this->allowMultiple === '1';
+    }
+
+    public function overlappingGre(): bool
+    {
+        return (string) $this->overlappingGre === '1';
     }
 
     public function pendingMonitorRoutes(): array
     {
         return json_decode((string) $this->pendingMonitorRoutes, true) ?: [];
-    }
-
-    public function leaseEnabled(): bool
-    {
-        return $this->ipv6Enabled() && ManagedWan::enabled();
-    }
-
-    public function attachment(): array
-    {
-        $name = $this->gatewayName();
-        $alias = $this->leaseTable();
-        $gateway = (new Gateways())->gatewaysIndexedByName()[$name] ?? [];
-        $tunnel = ManagedWan::tunnel();
-        $device = $tunnel['greif'] ?? '';
-        $peer = explode('%', $gateway['gateway'] ?? '')[0];
-        if ($name === '' || $alias === '' || $device === '' || ($gateway['if'] ?? '') !== $device ||
-            ($gateway['ipprotocol'] ?? '') !== 'inet6' || !is_linklocal($peer) ||
-            empty($gateway['monitor']) || !empty($gateway['monitor_disable']) ||
-            !empty($gateway['monitor_noroute']) || !empty($gateway['force_down'])) {
-            throw new \InvalidArgumentException('The managed GRE IPv6 gateway or lease table is unavailable.');
-        }
-        return [
-            'gateway' => $name,
-            'alias' => $alias,
-            'device' => $device,
-            'interface' => $gateway['interface'],
-            'modem' => $tunnel['remote-addr'],
-        ];
     }
 }
