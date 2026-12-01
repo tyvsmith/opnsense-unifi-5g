@@ -444,7 +444,7 @@ function stageSettings(string $action, array $args): void
         } else {
             $device = $settings->device($args[1]);
             if ($action === 'repair') {
-                if (ManagedWan::configurationProblem($device) !== null) {
+                if (!$device->pendingCreate()) {
                     $device->pendingOptions = json_encode(['repair' => true] + $device->pendingOptions(), JSON_THROW_ON_ERROR);
                 }
             } elseif ($action === 'edit') {

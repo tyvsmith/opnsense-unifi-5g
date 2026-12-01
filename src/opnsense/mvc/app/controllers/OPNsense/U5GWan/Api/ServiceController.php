@@ -28,7 +28,15 @@ class ServiceController extends ApiControllerBase
             $tunnel = ManagedWan::tunnel($saved);
             $creation = $saved->pendingCreate();
             $repair = $saved->repairData();
-            $problem = ManagedWan::configurationProblem($saved);
+            $problem = ManagedWan::configurationProblem($saved, $draft['ipv6'] ?? null);
+            $blocked = $problem !== null && empty($draft['repair']) && $settings->shouldEnable($saved);
+            $runtime = $diagnostics[$id] ?? [];
+            if ($problem === null && $saved->appliedEnabled() && isset($runtime['configured']) && !$runtime['configured']) {
+                $problem = gettext('The GRE tunnel is inactive.');
+            }
+            $pending = !$blocked && ($settings->hasPendingDeviceChanges($saved) ||
+                ((string) $settings->pendingServiceEnabled !== '' && $saved->configuredEnabled()));
+            $misconfigured = $problem !== null && !$pending;
             $device = $saved->greInterface();
             $assignment = $saved->assignment();
             $gateways = new Gateways();
@@ -44,8 +52,13 @@ class ServiceController extends ApiControllerBase
                     (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ($repair['inner'] ?? ManagedWan::DEFAULT_INNER)),
                 'draft' => $draft,
                 'gateways' => [],
-                'misconfigured' => $problem !== null,
-                'status' => $creation && $settings->shouldEnable($saved) ? gettext('Apply required') : gettext('Disabled'),
+                'misconfigured' => $misconfigured,
+                'status' => match (true) {
+                    $pending => gettext('Changes pending'),
+                    $misconfigured => gettext('Misconfigured - repair needed'),
+                    default => gettext('Configured'),
+                },
+                'statusDetail' => $problem ?? '',
             ];
             foreach ([4, 6] as $family) {
                 $gateway = $saved->gateway($family, $gateways);
@@ -70,17 +83,6 @@ class ServiceController extends ApiControllerBase
                 $row['gateways'][$family] = ManagedWan::monitorSelection(
                     $gateway['monitor'], !empty($gateway['automatic']) ? $gateway['monitor'] : ''
                 ) + ['name' => $name];
-            }
-            if ($problem !== null) {
-                $row['status'] = !empty($draft['repair']) ? sprintf(gettext('Misconfigured (%s) · Repair queued'), $problem) :
-                    sprintf(gettext('Misconfigured (%s)'), $problem);
-            } elseif ($saved->appliedEnabled()) {
-                $status = $diagnostics[$id] ?? [];
-                $row['status'] = match (true) {
-                    empty($status['configured']) => gettext('Apply required'),
-                    $saved->ipv6Enabled() && empty($status['aliasReady']) => gettext('Waiting for IPv6'),
-                    default => gettext('Configured'),
-                };
             }
             $rows[] = $row;
         }
