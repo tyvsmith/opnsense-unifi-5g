@@ -5,8 +5,9 @@ python3 -B -m unittest discover -s "$root/tests"
 
 if command -v php > /dev/null; then
     php "$root/tests/test_managed.php"
+    php "$root/tests/test_firewall.php"
 else
-    echo 'u5g-wan-plugin: php unavailable; skipping managed WAN plan checks'
+    echo 'u5g-wan-plugin: php unavailable; skipping PHP checks'
 fi
 
 # pkg sets PKG_UPGRADE=true when it runs removal hooks during an upgrade.

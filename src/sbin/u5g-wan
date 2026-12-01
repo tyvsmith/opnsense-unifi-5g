@@ -52,7 +52,7 @@ function render(array $attachment): void
     }
 }
 
-function configureNativeLease(array $attachment, bool $enable): void
+function configureNativeLease(array $attachment, bool $enable, bool $renew = false): void
 {
     $device = $attachment['device'];
     $interface = $attachment['interface'];
@@ -122,7 +122,7 @@ function configureNativeLease(array $attachment, bool $enable): void
     $pidfile = '/var/run/dhcp6c.pid';
     if (isvalidpid($pidfile)) {
         // HUP reloads every interface on the shared client.
-        if ($linkRepaired || $before !== file_get_contents($merged)) {
+        if ($renew || $linkRepaired || $before !== file_get_contents($merged)) {
             killbypid($pidfile, 'HUP', false);
         }
     } elseif ($enable) {
@@ -130,9 +130,18 @@ function configureNativeLease(array $attachment, bool $enable): void
     }
 }
 
+function retireLeaseTable(string $name): void
+{
+    exec('/sbin/pfctl -s Tables', $tables, $code);
+    if ($code === 0 && in_array($name, array_map('trim', $tables), true)) {
+        run('/sbin/pfctl -t ' . escapeshellarg($name) . ' -T kill');
+    }
+}
+
 function reconcile(array $current, array $desired, bool $repair = false): void
 {
     $changed = $current !== $desired;
+    $modemChanged = isset($current['modem'], $desired['modem']) && $current['modem'] !== $desired['modem'];
     if ($current && $changed) {
         if (running()) {
             run(SERVICE . ' stop');
@@ -147,7 +156,7 @@ function reconcile(array $current, array $desired, bool $repair = false): void
         // Retain the attachment so a failed apply can still be disabled or retried.
         render($desired);
         if ($changed || $repair || !running()) {
-            configureNativeLease($desired, true);
+            configureNativeLease($desired, true, renew: $modemChanged);
         }
         if (!running()) {
             run(SERVICE . ' start');
@@ -155,43 +164,54 @@ function reconcile(array $current, array $desired, bool $repair = false): void
     } elseif (is_file(RUNTIME)) {
         unlink(RUNTIME);
         reloadFilter();
+        if (preg_match('/^__u5g_opt[0-9]+_lease$/D', $current['alias'] ?? '')) {
+            retireLeaseTable($current['alias']);
+        }
     }
 }
 
-function provision(
-    string $modem, bool $ipv6, bool $nat, bool $activate, array $overrides, string $selectedParent, ?string $confirmed
-): array {
+function modemParent(string $modem): string
+{
     ManagedWan::validateModem($modem);
     exec('/sbin/route -n get -inet ' . escapeshellarg($modem), $lines, $code);
     $route = implode("\n", $lines);
     if ($code !== 0 || preg_match('/flags:.*GATEWAY/', $route) ||
         !preg_match('/^\s*interface:\s+(\S+)/m', $route, $match)) {
-        throw new InvalidArgumentException('The modem must be directly reachable on an assigned OPNsense interface.');
+        throw new InvalidArgumentException('The modem must be directly reachable on an assigned OPNsense interface.', 1);
     }
 
+    $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
+    if ($parent === '' || !isset(Config::getInstance()->object()->interfaces->$parent->enable) ||
+        !is_ipaddrv4(get_interface_ip($parent))) {
+        throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.', 1);
+    }
+    return $parent;
+}
+
+function withModemParent(array $options): array
+{
+    if (isset($options['modem']) && $options['modem'] !== (ManagedWan::tunnel()['remote-addr'] ?? '')) {
+        $options['parent'] = modemParent($options['modem']);
+    }
+    return $options;
+}
+
+function provision(string $modem, bool $ipv6, bool $nat, array $overrides, string $description): void
+{
     $config = Config::getInstance()->lock();
     try {
-        $parent = convert_real_interface_to_friendly_interface_name($match[1]) ?? '';
-        if ($selectedParent !== 'auto' && $selectedParent !== $parent) {
-            throw new InvalidArgumentException('The modem route uses a different interface. Check the modem address and routing, or choose Automatic.');
+        if (!ManagedWan::serviceEnabled()) {
+            throw new InvalidArgumentException('Enable UniFi 5G WAN before adding a device.');
         }
+        $parent = modemParent($modem);
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
-        $plan = ManagedWan::proposal(
-            $modem, $parent, $ipv6, $nat, $activate, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute'
-        );
-        $fingerprint = hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR));
-        if ($confirmed === null) {
-            return ['status' => 'ok', 'plan' => $plan, 'fingerprint' => $fingerprint];
-        }
-        if ($confirmed !== $fingerprint) {
-            throw new InvalidArgumentException('The WAN configuration changed. Preview the setup again before applying.');
-        }
-        ManagedWan::stage($plan);
+        ManagedWan::stage(ManagedWan::proposal(
+            $modem, $parent, $ipv6, $nat, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute', $description
+        ));
         $config->save();
     } finally {
         $config->unlock();
     }
-    return $plan;
 }
 
 function hasHostRoute(string $address): bool
@@ -199,6 +219,50 @@ function hasHostRoute(string $address): bool
     $family = str_contains($address, ':') ? '-inet6' : '-inet';
     exec("/sbin/route -n get $family " . escapeshellarg($address) . ' 2>/dev/null', $lines, $code);
     return $code === 0 && preg_match('/^\s*flags:.*\bHOST\b/m', implode("\n", $lines));
+}
+
+function managedMonitorRoutes(): array
+{
+    $interface = ManagedWan::assignment(ManagedWan::device());
+    $routes = [];
+    foreach ((new Gateways())->gatewaysIndexedByName() as $gateway) {
+        if ($gateway['interface'] === $interface && !empty($gateway['monitor']) &&
+            !empty($gateway['gateway']) && empty($gateway['monitor_noroute'])) {
+            $target = $gateway['monitor'];
+            $peer = $gateway['gateway'];
+            if (is_linklocal($peer) && !str_contains($peer, '%')) {
+                $peer .= '%' . $gateway['if'];
+            }
+            $routes["$target $peer"] = [$target, $peer];
+        }
+    }
+    return $routes;
+}
+
+function removeRetiredMonitorRoutes(array $before): void
+{
+    $config = Config::getInstance()->object();
+    $dns = [];
+    foreach ($config->system->dnsserver as $value) {
+        $dns[] = (string) $value;
+    }
+    $static = get_staticroutes(true);
+    $monitors = array_column((new Gateways())->gatewaysIndexedByName(), 'monitor');
+    $inUse = array_map('inet_pton', array_filter(array_merge($dns, $monitors), 'is_ipaddr'));
+    foreach ($before as [$target, $peer]) {
+        $ipv6 = str_contains($target, ':');
+        $family = $ipv6 ? '-inet6' : '-inet';
+        if (in_array(inet_pton($target), $inUse, true) ||
+            in_array($target . ($ipv6 ? '/128' : '/32'), $static, true)) {
+            continue;
+        }
+        // A shared host route may have been replaced by another native service.
+        $route = shell_exec('/sbin/route -n get ' . $family . ' ' . escapeshellarg($target) . ' 2>/dev/null') ?? '';
+        if (preg_match('/^\s*flags:.*\bHOST\b/m', $route) &&
+            preg_match('/^\s*gateway:\s+(\S+)/m', $route, $match) && $match[1] === $peer) {
+            run(exec_safe('/sbin/route -n delete -host %s %s %s', [$family, $target, $peer]));
+        }
+    }
 }
 
 function applyManagedWan(): void
@@ -277,7 +341,7 @@ function diagnostics(): array
     }
     $address = count($lease) === 1 ? $lease[0]['ipaddr'] : '';
     $lifetime = $address !== '' && ctype_digit((string) $lease[0]['vltime']) ? (int) $lease[0]['vltime'] : null;
-    $alias = $settings->aliasName();
+    $alias = $settings->leaseTable();
     $aliasReady = null;
     if ($address !== '' && $alias !== '') {
         exec('/sbin/pfctl -t ' . escapeshellarg($alias) . ' -T show 2>/dev/null', $entries, $code);
@@ -313,35 +377,98 @@ function diagnostics(): array
         'available' => true, 'device' => $device,
         'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
         'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
-        'aliasReady' => $aliasReady, 'gateways' => $monitors,
+        'aliasReady' => $aliasReady, 'savedNat' => $settings->usesSavedNat(), 'gateways' => $monitors,
     ];
 }
 
-function changeManagedWan(?bool $enabled, array $current): void
+function stageSettings(string $action, array $args): void
+{
+    $config = Config::getInstance()->lock();
+    try {
+        $settings = new Settings();
+        if ($action === 'edit') {
+            [, $ipv6, $nat, $monitor4, $monitor6, $name6, $modem] = $args;
+            $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
+                'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6, 'modem' => $modem];
+            $plan = ManagedWan::editPlan(withModemParent($options), __NAMESPACE__ . '\\hasHostRoute');
+            foreach ($plan['gateways'] as $family => $change) {
+                $options["monitor$family"] = $change['monitor'];
+            }
+            $settings->pendingOptions = json_encode($options, JSON_THROW_ON_ERROR);
+        } elseif ($action === 'set-service') {
+            if ((string) $settings->managedGre !== '') {
+                $settings->deviceEnabled = ManagedWan::deviceEnabled() ? '1' : '0';
+            }
+            $settings->serviceEnabled = $args[1];
+        } else {
+            if ((string) $settings->managedGre === '') {
+                throw new InvalidArgumentException('There is no managed 5G WAN.');
+            }
+            $settings->deviceEnabled = $args[1];
+        }
+        $settings->pendingApply = '1';
+        $settings->serializeToConfig();
+        $config->save();
+    } finally {
+        $config->unlock();
+    }
+}
+
+function changeManagedWan(?bool $enabled, array $current, bool $global = false, array $options = []): void
 {
     $config = Config::getInstance();
-    if ($enabled === null) {
+    $settings = new Settings();
+    $managed = (string) $settings->managedGre !== '';
+    $serviceEnabled = $global ? $enabled : ManagedWan::serviceEnabled();
+    $deviceEnabled = $global ? ManagedWan::deviceEnabled() : $enabled;
+    $effective = $enabled === null ? null : $serviceEnabled && $deviceEnabled;
+    $device = '';
+
+    if (!$effective && $current) {
         $config->lock();
         try {
-            ManagedWan::change(null, checkOnly: true);
+            ManagedWan::change($effective, checkOnly: true);
         } finally {
             $config->unlock();
         }
-    }
-    if (!$enabled) {
         reconcile($current, []);
     }
 
     $config->lock();
     try {
-        $device = ManagedWan::change($enabled);
+        $before = $managed ? managedMonitorRoutes() : [];
+        if ($managed) {
+            if ($options) {
+                ManagedWan::applyOptions($options, __NAMESPACE__ . '\\hasHostRoute');
+            }
+            $device = ManagedWan::change($effective);
+        } elseif (!$global) {
+            throw new InvalidArgumentException('There is no managed 5G WAN.');
+        }
+        if ($enabled !== null || $before) {
+            $settings = new Settings();
+            if ($enabled !== null) {
+                $settings->serviceEnabled = $serviceEnabled ? '1' : '0';
+                if ($managed) {
+                    $settings->deviceEnabled = $deviceEnabled ? '1' : '0';
+                }
+            }
+            if ($before) {
+                // Save the old routes in the same commit as the gateway changes so Apply can be retried.
+                $settings->pendingMonitorRoutes = json_encode(
+                    $settings->pendingMonitorRoutes() + $before,
+                    JSON_THROW_ON_ERROR
+                );
+            }
+            $settings->serializeToConfig();
+        }
         $config->save();
     } finally {
         $config->unlock();
     }
 
     $GLOBALS['config'] = parse_config();
-    if (!$enabled && preg_match('/^gre[0-9]+$/D', $device) &&
+    if (!$effective && preg_match('/^gre[0-9]+$/D', $device) &&
         isset(legacy_interfaces_details($device)[$device])) {
         if ($enabled === null) {
             legacy_interface_destroy($device);
@@ -362,14 +489,18 @@ function main(array $args): int
         echo ManagedWan::enabled() ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
     }
-    $provision = in_array($action, ['preview', 'create'], true);
-    if ($provision && (count($args) !== ($action === 'create' ? 11 : 10) ||
-        array_diff(array_slice($args, 2, 3), ['0', '1']))) {
-        throw new InvalidArgumentException('Invalid arguments for 5G WAN setup.');
-    }
-    if (!$provision && (!in_array($action, ['set-enabled', 'boot', 'activate', 'remove', 'apply-managed', 'delete-managed'], true) ||
-        ($action === 'set-enabled' ? count($args) !== 2 || !in_array($args[1], ['0', '1'], true) : count($args) !== 1))) {
-        throw new InvalidArgumentException('Usage: u5g-wan activate | set-enabled 0|1 | delete-managed | status');
+    $expected = match ($action) {
+        'create' => 9,
+        'edit' => 7,
+        'set-service', 'set-enabled' => 2,
+        'boot', 'activate', 'remove', 'apply-managed', 'delete-managed' => 1,
+        default => 0,
+    };
+    if ($expected === 0 || count($args) !== $expected ||
+        ($action === 'create' && array_diff(array_slice($args, 2, 2), ['0', '1'])) ||
+        ($action === 'edit' && array_diff(array_slice($args, 1, 2), ['0', '1'])) ||
+        (in_array($action, ['set-service', 'set-enabled'], true) && !in_array($args[1], ['0', '1'], true))) {
+        throw new InvalidArgumentException('Invalid arguments for UniFi 5G WAN.');
     }
 
     // Release this lock on exec so a daemon cannot hold it after activation.
@@ -380,29 +511,71 @@ function main(array $args): int
     try {
         $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
         $managed = (string) (new Settings())->managedGre !== '';
-        if ($action === 'remove' && !$managed && !$current) {
+        if ($current && !isset($current['modem'])) {
+            $current['modem'] = ManagedWan::tunnel()['remote-addr'] ?? '';
+        }
+        $migrated = false;
+        $oldTable = '';
+        $settings = new Settings();
+        if ($action === 'activate' && $managed && $settings->usesSavedNat()) {
+            if ((string) $settings->managedAlias !== '') {
+                $oldTable = $settings->leaseTable();
+            }
+            $config = Config::getInstance()->lock();
+            try {
+                $migrated = ManagedWan::migrateSavedNat();
+                if ($migrated) {
+                    $config->save();
+                }
+            } catch (InvalidArgumentException $error) {
+                fwrite(STDERR, "UniFi 5G WAN kept its saved rules: " . $error->getMessage() . PHP_EOL);
+            } finally {
+                $config->unlock();
+            }
+        }
+        if ($action === 'remove' && !$managed && !$current && !$settings->pendingMonitorRoutes()) {
             return 0;
         }
-        if ($provision) {
-            [, $modem, $ipv6, $nat, $activate, $monitor4, $monitor6, $name4, $name6, $parent, $confirmed] =
-                array_pad($args, 11, null);
-            $plan = provision(
-                $modem, $ipv6 === '1', $nat === '1', $activate === '1',
-                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]], $parent, $confirmed
+        if ($action === 'create') {
+            [, $modem, $ipv6, $nat, $monitor4, $monitor6, $name4, $name6, $description] = $args;
+            provision(
+                $modem, $ipv6 === '1', $nat === '1',
+                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]],
+                $description === '-' ? '' : $description
             );
-            if ($action === 'preview') {
-                echo json_encode($plan, JSON_THROW_ON_ERROR) . PHP_EOL;
-                return 0;
+            echo "OK\n";
+            return 0;
+        } elseif (in_array($action, ['set-service', 'set-enabled', 'edit'], true)) {
+            stageSettings($action, $args);
+            echo "OK\n";
+            return 0;
+        } elseif ($action === 'apply-managed') {
+            $options = withModemParent((new Settings())->pendingOptions());
+            if ($options) {
+                ManagedWan::editPlan($options, __NAMESPACE__ . '\\hasHostRoute');
             }
-        } elseif ($action === 'set-enabled' || $action === 'delete-managed' || ($action === 'remove' && $managed)) {
-            $enabled = $action === 'delete-managed' ? null : ($args[1] ?? '0') === '1';
-            changeManagedWan($enabled, $current);
-            if (!$enabled) {
-                $current = [];
+            if ($managed || $current) {
+                changeManagedWan(ManagedWan::serviceEnabled(), $current, global: true, options: $options);
+                if (!is_file(RUNTIME)) {
+                    $current = [];
+                }
             }
+        } elseif ($managed && in_array($action, ['delete-managed', 'remove'], true)) {
+            try {
+                changeManagedWan(null, $current);
+            } catch (InvalidArgumentException $error) {
+                if ($action !== 'remove' || $error->getCode() !== ManagedWan::REFERENCED) {
+                    throw $error;
+                }
+                // pkg can continue after a failing hook. Pause the WAN while its objects are still available.
+                changeManagedWan(false, $current, global: true);
+                fwrite(STDERR, "UniFi 5G WAN paused. " . $error->getMessage() . PHP_EOL);
+            }
+            $current = is_file(RUNTIME) ? json_decode(file_get_contents(RUNTIME), true, flags: JSON_THROW_ON_ERROR) : [];
         }
 
-        if (ManagedWan::enabled() && in_array($action, ['create', 'set-enabled', 'apply-managed'], true)) {
+        $changed = $action === 'apply-managed' && $managed;
+        if ($changed && ManagedWan::enabled()) {
             applyManagedWan();
         }
 
@@ -422,15 +595,40 @@ function main(array $args): int
         }
         if ($current || $desired) {
             reconcile($current, $desired,
-                repair: in_array($action, ['set-enabled', 'boot', 'activate', 'apply-managed'], true));
+                repair: in_array($action, ['boot', 'activate', 'apply-managed'], true));
         }
-        if (in_array($action, ['create', 'set-enabled', 'delete-managed', 'apply-managed', 'remove'], true)) {
+        $before = $settings->pendingMonitorRoutes();
+        $updateRouting = $changed ||
+            (in_array($action, ['delete-managed', 'remove'], true) && ($managed || $current || $before)) ||
+            ($action === 'apply-managed' && $before);
+        if ($updateRouting) {
             // Recompute routing and NAT from the saved native WAN state.
             run('/usr/local/etc/rc.routing_configure');
-        } elseif ($action === 'activate' && ManagedWan::enabled()) {
+            if ($before) {
+                removeRetiredMonitorRoutes($before);
+            }
+        } elseif ($action === 'activate' && ($migrated || ManagedWan::enabled())) {
             reloadFilter();
+            if ($migrated && $oldTable !== '') {
+                retireLeaseTable($oldTable);
+            }
         }
-        if (in_array($action, ['create', 'set-enabled', 'delete-managed', 'apply-managed'], true)) {
+        if ($action === 'apply-managed' || ($updateRouting && $before)) {
+            $config = Config::getInstance()->lock();
+            try {
+                $settings = new Settings();
+                if ($action === 'apply-managed') {
+                    $settings->pendingApply = '';
+                    $settings->pendingOptions = '';
+                }
+                $settings->pendingMonitorRoutes = '';
+                $settings->serializeToConfig();
+                $config->save();
+            } finally {
+                $config->unlock();
+            }
+        }
+        if (in_array($action, ['apply-managed', 'delete-managed'], true)) {
             echo "OK\n";
         }
         return 0;
@@ -442,9 +640,19 @@ function main(array $args): int
 try {
     exit(main(array_slice($argv, 1)));
 } catch (Throwable $error) {
-    if (in_array($argv[1] ?? '', ['preview', 'create', 'apply-managed', 'set-enabled', 'delete-managed'], true)) {
+    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'set-service', 'set-enabled', 'edit', 'delete-managed'], true)) {
         // The API needs actionable validation errors from configd's stdout.
-        echo json_encode(['error' => $error->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
+        echo json_encode([
+            'error' => $error->getMessage(),
+            'field' => match ($error instanceof InvalidArgumentException ? $error->getCode() : 0) {
+                1 => 'modem',
+                2 => 'nat',
+                3 => 'name6',
+                4 => 'monitor4',
+                6 => 'monitor6',
+                default => '',
+            },
+        ], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
     } else {
         fwrite(STDERR, $error->getMessage() . PHP_EOL);
     }

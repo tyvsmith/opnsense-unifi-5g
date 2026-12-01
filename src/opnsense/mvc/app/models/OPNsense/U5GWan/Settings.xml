@@ -2,6 +2,17 @@
     <mount>//OPNsense/U5GWan</mount>
     <version>1.0.0</version>
     <items>
+        <serviceEnabled type="TextField">
+            <Mask>/^[01]$/D</Mask>
+        </serviceEnabled>
+        <deviceEnabled type="TextField">
+            <Mask>/^[01]$/D</Mask>
+        </deviceEnabled>
+        <pendingApply type="TextField"/>
+        <ipv6Enabled type="TextField"/>
+        <natEnabled type="TextField"/>
+        <pendingOptions type="TextField"/>
+        <pendingMonitorRoutes type="TextField"/>
         <managedGre type="TextField">
             <Mask>/^[a-f0-9-]{36}$/D</Mask>
         </managedGre>

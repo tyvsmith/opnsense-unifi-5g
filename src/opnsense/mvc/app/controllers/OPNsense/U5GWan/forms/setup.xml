@@ -1,0 +1,62 @@
+<form>
+    <field>
+        <id>u5g-modem</id>
+        <label>Modem IPv4 address</label>
+        <type>text</type>
+        <help>Enter the modem’s LAN IPv4 address or pick a DHCP lease or reservation.</help>
+    </field>
+    <field>
+        <id>u5g-description</id>
+        <label>Interface name</label>
+        <type>text</type>
+        <hint>WAN_U5G</hint>
+        <help>Leave blank to use WAN_U5G or the next available numbered name.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
+        <id>u5g-ipv6</id>
+        <label>IPv6</label>
+        <type>checkbox</type>
+        <help>Request a single WAN IPv6 address from the modem over GRE.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
+        <id>u5g-nat</id>
+        <label>Source NAT</label>
+        <type>checkbox</type>
+        <help>Manage Source NAT rules for forwarded 5G traffic. Automatic and Hybrid modes generate IPv4 rules in OPNsense. Plugin-managed IPv6 rules require Hybrid or Manual mode under Firewall → NAT → Source NAT.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
+        <id>u5g-monitor4</id>
+        <label>IPv4 monitor IP</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <hint>Automatic</hint>
+        <help>Leave blank to select an unused public address for IPv4 monitoring.</help>
+    </field>
+    <field>
+        <id>u5g-name4</id>
+        <label>IPv4 gateway name</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <hint>Automatic</hint>
+        <help>Leave blank to derive the gateway name from the interface name.</help>
+    </field>
+    <field>
+        <id>u5g-monitor6</id>
+        <label>IPv6 monitor IP</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <hint>Automatic</hint>
+        <help>Leave blank to select an unused public address for IPv6 monitoring.</help>
+    </field>
+    <field>
+        <id>u5g-name6</id>
+        <label>IPv6 gateway name</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <hint>Automatic</hint>
+        <help>Leave blank to derive the gateway name from the interface name.</help>
+    </field>
+</form>

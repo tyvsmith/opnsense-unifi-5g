@@ -15,36 +15,70 @@ class Settings extends BaseModel
         )?->name ?? '');
     }
 
-    public function aliasName(): string
+    public function usesSavedNat(): bool
     {
-        $alias = (new Alias())->getNodeByReference('aliases.alias.' . (string) $this->managedAlias);
-        return (string) ($alias?->type ?? '') === 'external' && (string) $alias->enabled === '1'
-            ? (string) $alias->name : '';
+        return (string) $this->managedAlias !== '' || (string) $this->managedNat4 !== '' ||
+            (string) $this->managedNat6 !== '';
+    }
+
+    public function leaseTable(): string
+    {
+        if ((string) $this->managedAlias !== '') {
+            $alias = (new Alias())->getNodeByReference('aliases.alias.' . (string) $this->managedAlias);
+            return (string) ($alias?->type ?? '') === 'external' && (string) $alias->enabled === '1'
+                ? (string) $alias->name : '';
+        }
+        $interface = ManagedWan::assignment(ManagedWan::device()) ?? '';
+        return preg_match('/^opt[0-9]+$/D', $interface) ? "__u5g_{$interface}_lease" : '';
+    }
+
+    public function ipv6Enabled(): bool
+    {
+        return (string) $this->ipv6Enabled !== '' ? (string) $this->ipv6Enabled === '1' :
+            (string) $this->managedGateway !== '';
+    }
+
+    public function natEnabled(): bool
+    {
+        return (string) $this->natEnabled !== '' ? (string) $this->natEnabled === '1' :
+            (string) $this->managedNat4 !== '' || (string) $this->managedNat6 !== '';
+    }
+
+    public function pendingOptions(): array
+    {
+        return json_decode((string) $this->pendingOptions, true) ?: [];
+    }
+
+    public function pendingMonitorRoutes(): array
+    {
+        return json_decode((string) $this->pendingMonitorRoutes, true) ?: [];
     }
 
     public function leaseEnabled(): bool
     {
-        return (string) $this->managedGateway !== '' && ManagedWan::enabled();
+        return $this->ipv6Enabled() && ManagedWan::enabled();
     }
 
     public function attachment(): array
     {
         $name = $this->gatewayName();
-        $alias = $this->aliasName();
+        $alias = $this->leaseTable();
         $gateway = (new Gateways())->gatewaysIndexedByName()[$name] ?? [];
-        $device = ManagedWan::device();
+        $tunnel = ManagedWan::tunnel();
+        $device = $tunnel['greif'] ?? '';
         $peer = explode('%', $gateway['gateway'] ?? '')[0];
         if ($name === '' || $alias === '' || $device === '' || ($gateway['if'] ?? '') !== $device ||
             ($gateway['ipprotocol'] ?? '') !== 'inet6' || !is_linklocal($peer) ||
             empty($gateway['monitor']) || !empty($gateway['monitor_disable']) ||
             !empty($gateway['monitor_noroute']) || !empty($gateway['force_down'])) {
-            throw new \InvalidArgumentException('The managed GRE IPv6 gateway or lease alias is unavailable.');
+            throw new \InvalidArgumentException('The managed GRE IPv6 gateway or lease table is unavailable.');
         }
         return [
             'gateway' => $name,
             'alias' => $alias,
             'device' => $device,
             'interface' => $gateway['interface'],
+            'modem' => $tunnel['remote-addr'],
         ];
     }
 }
