@@ -43,16 +43,13 @@ namespace OPNsense\U5GWan {
                 'tunnel-local-addr' => self::LOCAL];
         }
 
-        public static function enabledAssignment(string $device): string
-        {
-            return 'opt9';
-        }
     }
 
     class Settings
     {
         public static bool $natEnabled = true;
         public static bool $overlap = false;
+        public static bool $applied = true;
 
         public function overlappingGre(): bool
         {
@@ -67,6 +64,15 @@ namespace OPNsense\U5GWan {
 
     class Device
     {
+        public function assignment(): string
+        {
+            return 'opt9';
+        }
+
+        public function appliedEnabled(): bool
+        {
+            return Settings::$applied;
+        }
 
         public function ipv6Enabled(): bool
         {
@@ -146,6 +152,12 @@ namespace {
     }
     if ($staticPort['dstport'] !== 500 || !$staticPort['staticnatport'] || $automatic['staticnatport']) {
         throw new RuntimeException('The native IPsec static-port exception was lost.');
+    }
+    Settings::$applied = false;
+    $firewall = new Plugin();
+    u5g_wan_firewall($firewall);
+    if ($firewall->filters || $firewall->tables || $firewall->registeredNat) {
+        throw new RuntimeException('An inactive or reassigned WAN must not register firewall or NAT rules.');
     }
     echo "Firewall registration checks passed\n";
 }

@@ -327,7 +327,7 @@ class ManagedWan
         $settings = $device;
         $config = Config::getInstance()->object();
         $tunnel = self::tunnel($device);
-        $interface = self::assignment($tunnel['greif'] ?? '');
+        $interface = $device->assignment();
         if ($interface === null) {
             throw new InvalidArgumentException('The managed GRE or interface assignment is missing.');
         }
@@ -565,19 +565,18 @@ class ManagedWan
         if ($interface === null) {
             return gettext('missing interface assignment');
         }
-        $saved = $device->repairData();
-        if (($saved['device'] ?? $gre) !== $gre || ($saved['interface'] ?? $interface) !== $interface) {
+        if ($device->assignment() === null) {
             return gettext('interface assignment changed');
         }
         $model = new Gateways();
         $expectIpv6 = ($ipv6 ?? $device->ipv6Enabled()) &&
             ($device->ipv6Enabled() || $device->managedGateway !== '');
-        foreach ($expectIpv6 ? [4 => 'inet', 6 => 'inet6'] : [4 => 'inet'] as $family => $protocol) {
+        foreach ($expectIpv6 ? [4, 6] : [4] as $family) {
             $gateway = $device->gateway($family, $model);
             if ($gateway === null) {
                 return $family === 4 ? gettext('missing IPv4 gateway') : gettext('missing IPv6 gateway');
             }
-            if ((string) $gateway->interface !== $interface || (string) $gateway->ipprotocol !== $protocol) {
+            if (!Device::gatewayMatches($gateway, $family, $interface)) {
                 return $family === 4 ? gettext('IPv4 gateway reassigned') : gettext('IPv6 gateway reassigned');
             }
             if ($family === 4 && (string) Config::getInstance()->object()->interfaces->$interface->gateway !==
@@ -653,7 +652,7 @@ class ManagedWan
         foreach ($ipv6 ? [4 => 'inet', 6 => 'inet6'] : [4 => 'inet'] as $family => $protocol) {
             $node = $device->gateway($family, $gateways);
             if ($node !== null) {
-                if ((string) $node->interface !== $interface || (string) $node->ipprotocol !== $protocol) {
+                if (!Device::gatewayMatches($node, $family, $interface)) {
                     throw new InvalidArgumentException(sprintf(gettext('The original IPv%d gateway has been reassigned.'), $family));
                 }
                 if ($family === 4) {
@@ -750,7 +749,7 @@ class ManagedWan
         $changed = false;
         foreach ($devices as $device) {
             $node = $device->gateway(4, $gateways);
-            if ($node === null) {
+            if (!Device::gatewayMatches($node, 4, $device->assignment())) {
                 continue;
             }
             $pinned = $overlap && $device->appliedEnabled() ? '1' : '0';
@@ -767,7 +766,7 @@ class ManagedWan
     public static function pinnedMonitor(Device $device): ?array
     {
         $node = $device->gateway(4);
-        if ($node === null || !$device->appliedEnabled()) {
+        if (!$device->appliedEnabled() || !Device::gatewayMatches($node, 4, $device->assignment())) {
             return null;
         }
         $target = (string) $node->monitor;
@@ -790,13 +789,6 @@ class ManagedWan
         return null;
     }
 
-    public static function enabledAssignment(string $device): ?string
-    {
-        $interface = self::assignment($device);
-        return $interface !== null &&
-            isset(Config::getInstance()->object()->interfaces->$interface->enable) ? $interface : null;
-    }
-
     /**
      * Stage a lifecycle change under the caller's config lock. Return the
      * device name for applying the change to the running system.
@@ -808,7 +800,7 @@ class ManagedWan
         $greId = (string) $settings->managedGre;
         $gre = new Gre();
         $device = (string) ($gre->getNodeByReference("gre.$greId")?->greif ?? '');
-        $interface = self::assignment($device);
+        $interface = $settings->assignment();
         if ($greId === '' && $settings->pendingCreate()) {
             if ($enabled === null && !$checkOnly) {
                 $model->devices->device->del($settings->id);
@@ -817,18 +809,28 @@ class ManagedWan
             return '';
         }
         if ($enabled === true && $interface === null) {
-            throw new InvalidArgumentException('The managed GRE or interface assignment is missing. Delete the saved setup before recreating it.');
+            throw new InvalidArgumentException('The managed GRE or interface assignment is missing or reassigned.');
         }
 
         $gateways = new Gateways();
-        $gatewayFields = ['managedGateway4', 'managedGateway'];
+        $gatewayFields = [4 => 'managedGateway4', 6 => 'managedGateway'];
+        $saved = $settings->repairData();
         $owned = [$greId];
-        $names = array_filter([$interface, $device]);
+        $names = array_filter([
+            $interface ?? $saved['interface'] ?? '', $device ?: ($saved['device'] ?? ''),
+            ...array_column($saved['gateways'] ?? [], 'name'),
+        ]);
         $nodes = [];
-        foreach ($gatewayFields as $field) {
-            $id = (string) $settings->$field;
-            $node = $id !== '' ? $gateways->getNodeByReference("gateway_item.$id") : null;
+        foreach ($gatewayFields as $family => $field) {
+            $id = $settings->$field;
+            $node = $settings->gateway($family, $gateways);
             if ($node !== null) {
+                if (!Device::gatewayMatches($node, $family, $interface)) {
+                    if ($enabled === null) {
+                        throw new InvalidArgumentException(gettext('A managed gateway was reassigned. Correct the native gateway assignment before deleting.'));
+                    }
+                    continue;
+                }
                 $nodes[$field] = $node;
                 $owned[] = $id;
                 if (isset($node->name)) {
@@ -838,12 +840,13 @@ class ManagedWan
         }
 
         if ($enabled === null) {
+            if ($interface === null && self::assignment($device) !== null) {
+                throw new InvalidArgumentException(gettext('The managed interface was reassigned. Correct the native assignment before deleting.'));
+            }
             self::checkReferences($config, $names, $owned, $interface);
         } elseif ($enabled && (!isset($nodes['managedGateway4']) ||
-            (string) $nodes['managedGateway4']->interface !== $interface ||
             ($settings->ipv6Enabled() &&
-                (!isset($nodes['managedGateway']) || $settings->leaseTable() === '' ||
-                    (string) $nodes['managedGateway']->interface !== $interface)))) {
+                (!isset($nodes['managedGateway']) || $settings->leaseTable() === '')))) {
             throw new InvalidArgumentException('A managed gateway or its lease table is missing or reassigned.');
         }
         if ($checkOnly) {
@@ -875,7 +878,7 @@ class ManagedWan
             $gateways->serializeToConfig();
         }
         $model->serializeToConfig();
-        return $device;
+        return $interface !== null ? $device : '';
     }
 
     private static function checkReferences(

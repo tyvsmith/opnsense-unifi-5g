@@ -296,11 +296,17 @@ function hasHostRoute(string $address, string $allowedInterface = ''): bool
 function managedMonitorRoutes(Device $device): array
 {
     $gre = $device->greInterface();
-    $interface = ManagedWan::assignment($gre);
+    $interface = $device->assignment();
+    $model = new Gateways();
+    $gateways = $model->gatewaysIndexedByName();
     $routes = [];
-    foreach ((new Gateways())->gatewaysIndexedByName() as $gateway) {
-        if ($gateway['interface'] === $interface && !empty($gateway['monitor']) &&
-            !empty($gateway['gateway'])) {
+    foreach ([4, 6] as $family) {
+        $node = $device->gateway($family, $model);
+        if (!Device::gatewayMatches($node, $family, $interface)) {
+            continue;
+        }
+        $gateway = $gateways[(string) $node->name] ?? [];
+        if (!empty($gateway['monitor']) && !empty($gateway['gateway'])) {
             $target = $gateway['monitor'];
             $peer = $gateway['gateway'];
             if (is_linklocal($peer) && !str_contains($peer, '%')) {
@@ -362,8 +368,8 @@ function applyManagedWan(Device $settings): void
     if (!preg_match('/^gre[0-9]+$/D', $device)) {
         throw new RuntimeException('Managed GRE is missing. Check the saved interface configuration.');
     }
-    $interface = ManagedWan::enabledAssignment($device);
-    if ($interface === null) {
+    $interface = $settings->assignment();
+    if (!$settings->appliedEnabled()) {
         throw new RuntimeException('The managed GRE must have an enabled interface assignment.');
     }
     $tunnel = ManagedWan::tunnel($settings);
