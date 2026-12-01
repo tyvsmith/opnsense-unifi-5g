@@ -124,8 +124,11 @@ function prepareNativeLease(array $attachment, bool $enable): bool
             reloadFilter();
         }
         interface_dhcpv6_prepare($interface, (array) $wan);
+        // The modem uses DHCPv6 without router advertisements on the GRE.
+        run(exec_safe('/usr/local/sbin/ifctl -i %s -6rd -a %s', [$device, $attachment['peer']]));
     } else {
         interface_dhcpv6_prepare($interface, $previous, true);
+        run(exec_safe('/usr/local/sbin/ifctl -i %s -6rd', [$device]));
         if ($path !== DHCP6_OVERRIDE && is_file($path)) {
             unlink($path);
         }
@@ -241,7 +244,7 @@ function withModemParent(Device $device, array $options): array
     return $options;
 }
 
-function provision(string $modem, bool $ipv6, bool $nat, array $overrides, string $description): void
+function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string $description): void
 {
     $config = Config::getInstance()->lock();
     try {
@@ -251,7 +254,7 @@ function provision(string $modem, bool $ipv6, bool $nat, array $overrides, strin
         $parent = modemParent($modem);
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         ManagedWan::stage(ManagedWan::proposal(
-            $modem, $parent, $ipv6, $nat, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute', $description
+            $modem, $parent, $ipv6, $nat, $devices, $monitors, __NAMESPACE__ . '\\hasHostRoute', $description
         ));
         $config->save();
     } finally {
@@ -259,23 +262,23 @@ function provision(string $modem, bool $ipv6, bool $nat, array $overrides, strin
     }
 }
 
-function planCreation(Device $device, array $saved, array $overrides, bool $ipv6, bool $nat): array
+function planCreation(Device $device, array $saved, array $monitors, bool $ipv6, bool $nat): array
 {
     $modem = $saved['modem'];
     return ManagedWan::proposal(
         $modem, modemParent($modem), $ipv6, $nat,
         preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? '')),
-        $overrides, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id
+        $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id
     );
 }
 
 function refreshCreation(Device $device, array $saved): array
 {
-    $overrides = [];
-    foreach ($saved['gateways'] as $name => $gateway) {
-        $overrides[$gateway['family']] = [$name, $gateway['monitor']];
+    $monitors = [];
+    foreach ($saved['gateways'] as $gateway) {
+        $monitors[$gateway['family']] = $gateway['monitor'];
     }
-    return planCreation($device, $saved, $overrides, $saved['ipv6'], $saved['nat']);
+    return planCreation($device, $saved, $monitors, $saved['ipv6'], $saved['nat']);
 }
 
 function hasHostRoute(string $address): bool
@@ -479,15 +482,13 @@ function stageSettings(string $action, array $args): void
         } else {
             $device = $settings->device($args[1]);
             if ($action === 'edit') {
-                [, , $ipv6, $nat, $monitor4, $monitor6, $name6, $modem] = $args;
+                [, , $ipv6, $nat, $monitor4, $monitor6, $modem] = $args;
                 $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
-                    'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6, 'modem' => $modem];
+                    'monitor4' => $monitor4, 'monitor6' => $monitor6, 'modem' => $modem];
                 if ($saved = $device->pendingCreate()) {
-                    $names = array_keys($saved['gateways']);
                     $saved['modem'] = $modem;
                     $device->pendingCreate = json_encode(planCreation($device, $saved, [
-                        'inet' => [$names[0], $monitor4],
-                        'inet6' => [$names[1] ?? $name6, $monitor6],
+                        'inet' => $monitor4, 'inet6' => $monitor6,
                     ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
                 } else {
                     $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
@@ -614,8 +615,8 @@ function main(array $args): int
         return running() ? 0 : 1;
     }
     $expected = match ($action) {
-        'create' => 9,
-        'edit' => 8,
+        'create' => 7,
+        'edit' => 7,
         'set-enabled' => 3,
         'set-service', 'set-multiple', 'delete-managed' => 2,
         'boot', 'activate', 'remove', 'apply-managed' => 1,
@@ -656,10 +657,10 @@ function main(array $args): int
             return 0;
         }
         if ($action === 'create') {
-            [, $modem, $ipv6, $nat, $monitor4, $monitor6, $name4, $name6, $description] = $args;
+            [, $modem, $ipv6, $nat, $monitor4, $monitor6, $description] = $args;
             provision(
                 $modem, $ipv6 === '1', $nat === '1',
-                ['inet' => [$name4, $monitor4], 'inet6' => [$name6, $monitor6]],
+                ['inet' => $monitor4, 'inet6' => $monitor6],
                 $description === '-' ? '' : $description
             );
             echo "OK\n";
@@ -749,7 +750,7 @@ try {
             'field' => match ($error instanceof InvalidArgumentException ? $error->getCode() : 0) {
                 1 => 'modem',
                 2 => 'nat',
-                3 => 'name6',
+                3 => 'description',
                 4 => 'monitor4',
                 6 => 'monitor6',
                 default => '',

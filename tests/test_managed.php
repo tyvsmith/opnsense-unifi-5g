@@ -13,7 +13,7 @@ function expect(bool $condition, string $message): void
 
 $plan = ManagedWan::plan('192.0.2.30', 'opt1', true, true, 'hybrid', [], ['gre0'], ['opt1']);
 expect($plan['device'] === 'gre1' && $plan['interface'] === 'opt2', 'Choose unused native names');
-expect($plan['peer6'] === 'fe80::5efe:c000:21e', 'Derive the modem link-local peer');
+expect(ManagedWan::modemPeer6('192.0.2.30') === 'fe80::5efe:c000:21e', 'Derive the modem link-local peer');
 
 foreach ([
     ['192.0.2.30', 'opt1', true, false, 'hybrid', [['remote-addr' => '192.0.2.30']], 'Existing GRE'],
@@ -82,32 +82,29 @@ foreach (['wan_u5g', 'bad name', 'WAN-U5G', str_repeat('A', 30)] as $description
 }
 
 $gatewayPlan = ManagedWan::gatewayPlan(
-    'WAN_U5G_2', 'fe80::5efe:c000:21e', false,
-    ['inet' => ['MY_5G', '1.1.1.1'], 'inet6' => ['MY_5G', 'invalid']], [], [], $occupied
+    'WAN_U5G_2', false, ['inet' => '1.1.1.1', 'inet6' => 'invalid'], [], [], $occupied
 );
 expect(
-    $gatewayPlan === ['MY_5G' => ['family' => 'inet', 'peer' => ManagedWan::PEER, 'monitor' => '1.1.1.1']],
-    'Ignore IPv6 fields in IPv4-only setup'
+    $gatewayPlan === ['WAN_U5G_2_V4' => ['family' => 'inet', 'monitor' => '1.1.1.1']],
+    'Derive the IPv4 name and ignore IPv6 fields in IPv4-only setup'
 );
 $gatewayPlan = ManagedWan::gatewayPlan(
-    'WAN_U5G_2', 'fe80::5efe:c000:21e', true,
-    ['inet' => ['auto', 'auto'], 'inet6' => ['MY_5G_V6', '2001:4860:4860::8888']], [], ['1.1.1.1'], $occupied
+    'WAN_U5G_2', true, ['inet' => 'auto', 'inet6' => '2001:4860:4860::8888'], [], ['1.1.1.1'], $occupied
 );
 expect(!in_array($gatewayPlan['WAN_U5G_2_V4']['monitor'], ['1.1.1.1', '8.8.8.8'], true), 'Find an unused IPv4 monitor');
 expect(
-    $gatewayPlan['MY_5G_V6'] === [
-        'family' => 'inet6', 'peer' => 'fe80::5efe:c000:21e', 'monitor' => '2001:4860:4860::8888',
-    ],
-    'The plan contains the requested IPv6 gateway'
+    $gatewayPlan['WAN_U5G_2_V6'] === ['family' => 'inet6', 'monitor' => '2001:4860:4860::8888'],
+    'Derive the IPv6 name and keep its monitor'
 );
 try {
     ManagedWan::gatewayPlan(
-        'WAN_U5G_2', 'fe80::5efe:c000:21e', true,
-        ['inet' => ['MY_5G', '1.1.1.1'], 'inet6' => ['MY_5G', 'auto']], [], [], $occupied
+        'WAN_U5G_2', true, ['inet' => 'auto', 'inet6' => 'auto'], ['WAN_U5G_2_V6' => true], [], $occupied
     );
-    throw new RuntimeException('Accepted the same name twice for dual stack');
-} catch (InvalidArgumentException) {
+    throw new RuntimeException('Accepted a colliding derived gateway name');
+} catch (InvalidArgumentException $e) {
+    expect($e->getCode() === 3, 'Point the user to the interface name');
 }
+
 $checkReferences = new ReflectionMethod(ManagedWan::class, 'checkReferences');
 $config = new SimpleXMLElement('<opnsense>
     <interfaces><opt9><if>gre0</if><gateway>MY_5G</gateway></opt9></interfaces>

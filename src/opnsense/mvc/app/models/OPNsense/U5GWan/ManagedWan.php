@@ -70,7 +70,6 @@ class ManagedWan
         return [
             'device' => "gre$index",
             'interface' => "opt$slot",
-            'peer6' => self::modemPeer6($modem),
             'nat' => $nat,
         ];
     }
@@ -93,7 +92,7 @@ class ManagedWan
         }
     }
 
-    private static function modemPeer6(string $modem): string
+    public static function modemPeer6(string $modem): string
     {
         $octets = array_map('intval', explode('.', $modem));
         return sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]);
@@ -141,36 +140,32 @@ class ManagedWan
     }
 
     public static function gatewayPlan(
-        string $description, string $peer6, bool $ipv6, array $overrides,
+        string $description, bool $ipv6, array $monitors,
         array $existing, array $reserved, callable $hasHostRoute
     ): array {
-        $peers = ['inet' => self::PEER];
-        if ($ipv6) {
-            $peers['inet6'] = $peer6;
-        }
         $result = [];
-        foreach ($peers as $family => $peer) {
-            $version = $family === 'inet' ? 4 : 6;
-            [$name, $monitor] = $overrides[$family];
-            $name = $name === 'auto' ? strtoupper("{$description}_V$version") : $name;
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
-                throw new InvalidArgumentException('Use valid OPNsense gateway names.');
-            }
-            if (isset($existing[$name]) || isset($result[$name])) {
-                throw new InvalidArgumentException("Gateway $name already exists. Choose a distinct name.");
-            }
+        foreach ($ipv6 ? ['inet' => 4, 'inet6' => 6] : ['inet' => 4] as $family => $version) {
+            $name = self::gatewayName($description, $version, $existing);
             $result[$name] = [
                 'family' => $family,
-                'peer' => $peer,
-                'monitor' => self::monitor($version, $monitor, $reserved, $hasHostRoute),
+                'monitor' => self::monitor($version, $monitors[$family], $reserved, $hasHostRoute),
             ];
         }
         return $result;
     }
 
+    private static function gatewayName(string $description, int $family, array $existing): string
+    {
+        $name = strtoupper("{$description}_V$family");
+        if (!preg_match(self::INTERFACE_DESCRIPTION_PATTERN, $description) || isset($existing[$name])) {
+            throw new InvalidArgumentException("Cannot use gateway name $name. Choose a distinct interface name.", 3);
+        }
+        return $name;
+    }
+
     public static function proposal(
         string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
-        array $overrides, callable $hasHostRoute, string $description = '', ?string $editing = null
+        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
@@ -215,7 +210,7 @@ class ManagedWan
             'description' => $description,
             'ipv6' => $ipv6,
             'gateways' => self::gatewayPlan(
-                $description, $plan['peer6'], $ipv6, $overrides, $existing, $reserved, $hasHostRoute
+                $description, $ipv6, $monitors, $existing, $reserved, $hasHostRoute
             ),
         ];
     }
@@ -277,7 +272,7 @@ class ManagedWan
         $reserved = self::reservedMonitors($config, $names);
         $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-            if ($family === 6 && !$options['ipv6'] && (!$endpoint || (string) $settings->managedGateway === '')) {
+            if ($family === 6 && !$options['ipv6']) {
                 continue;
             }
             $id = (string) $settings->$field;
@@ -286,25 +281,17 @@ class ManagedWan
                 ($item !== null && (string) $item->interface !== $interface)) {
                 throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
             }
-            $target = $family === 6 && !$options['ipv6'] ? (string) $item->monitor : $options["monitor$family"];
+            $target = $options["monitor$family"];
             $saved = (string) ($item?->monitor ?? '');
             $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
                 self::monitor($family, $target, $reserved, $hasHostRoute);
             if ($item !== null) {
                 $changes[$family] = ['id' => $id, 'monitor' => $monitor];
-                if ($family === 6 && $endpoint) {
-                    $changes[$family]['peer'] = self::modemPeer6($modem);
-                }
                 continue;
             }
 
             $description = (string) $config->interfaces->$interface->descr;
-            $name = $options['name6'] === 'auto' ? strtoupper("{$description}_V6") : $options['name6'];
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name) || isset($names[$name])) {
-                throw new InvalidArgumentException('Choose an unused IPv6 gateway name.', 3);
-            }
-            $changes[6] = ['name' => $name, 'monitor' => $monitor,
-                'peer' => self::modemPeer6($modem)];
+            $changes[6] = ['name' => self::gatewayName($description, 6, $names), 'monitor' => $monitor];
         }
         return ['interface' => $interface, 'gateways' => $changes, 'endpoint' => $endpoint];
     }
@@ -331,12 +318,9 @@ class ManagedWan
             if (isset($change['id'])) {
                 $item = $gateways->getNodeByReference('gateway_item.' . $change['id']);
                 $item->monitor = $change['monitor'];
-                if (isset($change['peer'])) {
-                    $item->gateway = $change['peer'];
-                }
             } else {
                 $settings->managedGateway = self::addGateway($gateways, $interface, $change['name'], [
-                    'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'],
+                    'family' => 'inet6', 'monitor' => $change['monitor'],
                 ]);
             }
         }
@@ -355,7 +339,7 @@ class ManagedWan
         $family = $gateway['family'];
         $item->setNodes([
             'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-            'ipprotocol' => $family, 'gateway' => $gateway['peer'],
+            'ipprotocol' => $family,
             'defaultgw' => '0', 'disabled' => '1',
             'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
             // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
@@ -406,11 +390,6 @@ class ManagedWan
         $gateways = new Gateways();
         foreach ($plan['gateways'] as $name => $gateway) {
             $slot = $gateway['family'] === 'inet6' ? 'managedGateway' : 'managedGateway4';
-            if ($slot === 'managedGateway4' && count($model->devices()) > 1) {
-                // Core requires unique configured gateway IPs. Its GRE code
-                // also publishes the peer per interface for dynamic gateways.
-                $gateway['peer'] = '';
-            }
             $settings->$slot = self::addGateway($gateways, $interface, $name, $gateway);
         }
         $gateways->serializeToConfig();
@@ -456,10 +435,8 @@ class ManagedWan
                 continue;
             }
             $pinned = $overlap && $device->appliedEnabled() ? '1' : '0';
-            $peer = $overlap ? '' : self::PEER;
-            if ((string) $node->monitor_noroute !== $pinned || (string) $node->gateway !== $peer) {
+            if ((string) $node->monitor_noroute !== $pinned) {
                 $node->monitor_noroute = $pinned;
-                $node->gateway = $peer;
                 $changed = true;
             }
         }

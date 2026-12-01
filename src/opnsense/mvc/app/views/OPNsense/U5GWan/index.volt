@@ -102,7 +102,6 @@ $(function () {
     }
 
     field('description').attr({maxlength: 29, spellcheck: 'false'});
-    field('name4').add(field('name6')).attr({maxlength: 32, spellcheck: 'false'});
     // Anchor the picker outside the modal body's scroll container.
     dialog.find('.modal-body').css('position', 'static');
     field('modem').attr({autocomplete: 'off', spellcheck: 'false'}).css('position', 'relative').on('keydown', function (event) {
@@ -170,8 +169,7 @@ $(function () {
         const expanded = advanced.hasClass('fa-toggle-on');
         const ipv6 = field('ipv6').is(':checked');
         field('monitor6').closest('tr').toggle(expanded && ipv6);
-        field('name6').closest('tr').toggle(expanded && (ipv6 || Boolean(editing?.gateways[6])));
-        ['description', 'ipv6', 'nat', 'name4'].forEach(function (name) {
+        ['description', 'ipv6', 'nat'].forEach(function (name) {
             field(name).closest('tr').toggle(expanded);
         });
         const error = natError();
@@ -190,8 +188,6 @@ $(function () {
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
         [4, 6].forEach(function (family) {
             const gateway = row?.gateways[family];
-            const stagedName = family === 6 && row?.draft.name6 !== 'auto' ? row?.draft.name6 : '';
-            field('name' + family).val(gateway?.name || stagedName || '').prop('readonly', Boolean(gateway) || (edit && family === 4));
             const stagedMonitor = row?.draft['monitor' + family];
             field('monitor' + family).val(stagedMonitor && stagedMonitor !== 'auto' ? stagedMonitor : gateway?.monitor || '');
         });
@@ -221,11 +217,11 @@ $(function () {
         }
         const data = {modem: field('modem').val().trim()};
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
-        ['monitor4', 'monitor6', 'name6'].forEach(name => data[name] = field(name).val().trim());
+        ['monitor4', 'monitor6'].forEach(name => data[name] = field(name).val().trim());
         if (editing) {
             data.id = editing.id;
         } else {
-            ['description', 'name4'].forEach(name => data[name] = field(name).val().trim());
+            data.description = field('description').val().trim();
         }
         notify(modalError, '');
         notify(status, '');
@@ -414,7 +410,7 @@ $(function () {
 .u5g-device-row.row-disabled { opacity: 0.4; }
 </style>
 <div id="u5g-locked" class="text-muted __mb hidden">
-    {{ lang._('The interface name and existing gateway names are fixed after creation.') }}
+    {{ lang._('The interface name is fixed after creation.') }}
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>

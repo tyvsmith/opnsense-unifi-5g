@@ -12,6 +12,7 @@ SETTINGS = pathlib.Path("/usr/local/etc/u5g-wan.json")
 PF = "/sbin/pfctl"
 PLUGIN = "/usr/local/sbin/pluginctl"
 CONFIG = "/usr/local/sbin/configctl"
+IFCTL = "/usr/local/sbin/ifctl"
 GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
 
 
@@ -61,6 +62,13 @@ def monitor_source(gateway, command):
 def refresh_policy(gateway, command):
     if command(CONFIG, "u5gwan", "refresh", gateway) != "OK":
         raise RuntimeError(f"Gateway policy refresh failed for {gateway}")
+
+
+def restore_router(device, peer, command=run):
+    if command(IFCTL, "-6ri", device) == peer:
+        return False
+    command(IFCTL, "-6rdi", device, "-a", peer)
+    return True
 
 
 class MonitorRetry:
@@ -190,6 +198,10 @@ def sync_lease(attachment, retry):
         address = poll_address(attachment["device"], attachment["iaid"])
     except subprocess.CalledProcessError:
         address = None
+    else:
+        # Native interface reset clears ifctl data, including the GRE peer.
+        if restore_router(attachment["device"], attachment["peer"]):
+            refresh_policy(attachment["gateway"], run)
     sync(attachment, address, retry=retry)
 
 

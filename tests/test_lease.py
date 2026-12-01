@@ -74,6 +74,16 @@ class NativeLeaseTests(unittest.TestCase):
             ("/sbin/ifconfig", "-L", "gre0"),
         ])
 
+    def test_restore_router_after_native_interface_reset(self):
+        command = Mock(side_effect=["", "", "fe80::5efe:c0a8:a1e"])
+        self.assertTrue(lease.restore_router("gre0", "fe80::5efe:c0a8:a1e", command))
+        self.assertFalse(lease.restore_router("gre0", "fe80::5efe:c0a8:a1e", command))
+        self.assertEqual([call.args for call in command.call_args_list], [
+            (lease.IFCTL, "-6ri", "gre0"),
+            (lease.IFCTL, "-6rdi", "gre0", "-a", "fe80::5efe:c0a8:a1e"),
+            (lease.IFCTL, "-6ri", "gre0"),
+        ])
+
     def test_unchanged_address_does_not_reload_anything(self):
         command = Mock(return_value=self.address)
         with patch.object(lease, "monitor_source", return_value=self.address):

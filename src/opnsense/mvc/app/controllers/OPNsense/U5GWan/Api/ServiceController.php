@@ -110,13 +110,6 @@ class ServiceController extends ApiControllerBase
             }
             $args[] = $value ?: 'auto';
         }
-        foreach (['name4', 'name6'] as $field) {
-            $name = $field === 'name6' && $ipv6 === '0' ? '' : trim((string) $this->request->getPost($field));
-            if ($name !== '' && !preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
-                return $this->error($field, gettext('Enter a valid OPNsense gateway name.'));
-            }
-            $args[] = $name ?: 'auto';
-        }
         $description = trim((string) $this->request->getPost('description'));
         if ($description !== '' && !preg_match(ManagedWan::INTERFACE_DESCRIPTION_PATTERN, $description)) {
             return $this->error('description', gettext('Start with a letter and use up to 29 letters, numbers, or underscores.'));
@@ -147,11 +140,6 @@ class ServiceController extends ApiControllerBase
             }
             $args[] = $value ?: 'auto';
         }
-        $name = $ipv6 === '1' ? trim((string) $this->request->getPost('name6')) : '';
-        if ($name !== '' && !preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
-            return $this->error('name6', gettext('Enter a valid OPNsense gateway name.'));
-        }
-        $args[] = $name ?: 'auto';
         $modem = trim((string) $this->request->getPost('modem'));
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));

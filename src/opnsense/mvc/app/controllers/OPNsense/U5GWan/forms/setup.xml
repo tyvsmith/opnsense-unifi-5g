@@ -10,14 +10,14 @@
         <label>Interface name</label>
         <type>text</type>
         <hint>WAN_U5G</hint>
-        <help>Leave blank to use WAN_U5G or the next available numbered name.</help>
+        <help>Gateways use this name with _V4 and _V6 suffixes. Leave blank to use WAN_U5G or the next available numbered name.</help>
         <advanced>true</advanced>
     </field>
     <field>
         <id>u5g-ipv6</id>
         <label>IPv6</label>
         <type>checkbox</type>
-        <help>Request a single WAN IPv6 address from the modem over GRE.</help>
+        <help>Request a delegated IPv6 prefix from the modem over GRE.</help>
         <advanced>true</advanced>
     </field>
     <field>
@@ -36,27 +36,11 @@
         <help>Leave blank to select an unused public address for IPv4 monitoring.</help>
     </field>
     <field>
-        <id>u5g-name4</id>
-        <label>IPv4 gateway name</label>
-        <type>text</type>
-        <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to derive the gateway name from the interface name.</help>
-    </field>
-    <field>
         <id>u5g-monitor6</id>
         <label>IPv6 monitor IP</label>
         <type>text</type>
         <advanced>true</advanced>
         <hint>Automatic</hint>
         <help>Leave blank to select an unused public address for IPv6 monitoring.</help>
-    </field>
-    <field>
-        <id>u5g-name6</id>
-        <label>IPv6 gateway name</label>
-        <type>text</type>
-        <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to derive the gateway name from the interface name.</help>
     </field>
 </form>
