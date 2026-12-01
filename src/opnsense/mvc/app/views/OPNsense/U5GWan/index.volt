@@ -218,6 +218,9 @@ $(function () {
     function openDevice(row) {
         editing = row;
         const edit = Boolean(row);
+        const label = page.data(row?.repairOnSave ? 'save-repair' : 'save');
+        save.contents().filter((_, node) => node.nodeType === Node.TEXT_NODE).first()
+            .replaceWith(document.createTextNode(label + ' '));
         form[0].reset();
         field('modem').typeahead('hide').val(row?.modem || '');
         suggestions = [];
@@ -411,6 +414,8 @@ $(function () {
      data-failed="{{ lang._('Could not apply the 5G WAN settings.') }}"
      data-add-title="{{ lang._('Add device') }}"
      data-edit-title="{{ lang._('Edit device') }}"
+     data-save="{{ lang._('Save') }}"
+     data-save-repair="{{ lang._('Save and Repair') }}"
      data-delete-title="{{ lang._('Delete device') }}"
      data-delete-message="{{ lang._('Delete this device and its managed interface, gateways, and NAT rules?') }}"
      data-cancel="{{ lang._('Cancel') }}"

@@ -29,6 +29,7 @@ class ServiceController extends ApiControllerBase
             $creation = $saved->pendingCreate();
             $repair = $saved->repairData();
             $problem = ManagedWan::configurationProblem($saved, $draft['ipv6'] ?? null);
+            $repairOnSave = $problem !== null || !empty($draft['repair']);
             $blocked = $problem !== null && empty($draft['repair']) && $settings->shouldEnable($saved);
             $runtime = $diagnostics[$id] ?? [];
             if ($problem === null && $saved->appliedEnabled() && isset($runtime['configured']) && !$runtime['configured']) {
@@ -53,6 +54,7 @@ class ServiceController extends ApiControllerBase
                 'draft' => $draft,
                 'gateways' => [],
                 'misconfigured' => $misconfigured,
+                'repairOnSave' => $repairOnSave,
                 'status' => match (true) {
                     $pending => gettext('Changes pending'),
                     $misconfigured => gettext('Misconfigured - repair needed'),
