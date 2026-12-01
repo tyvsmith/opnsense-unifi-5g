@@ -436,15 +436,15 @@ class ManagedWan
 
     public static function serviceEnabled(): bool
     {
-        $config = Config::getInstance()->object()->OPNsense->U5GWan;
-        return isset($config->serviceEnabled) ? (string) $config->serviceEnabled === '1' :
-            (string) (new Settings())->managedGre !== '';
+        $settings = new Settings();
+        $enabled = (string) $settings->serviceEnabled;
+        return $enabled !== '' ? $enabled === '1' : (string) $settings->managedGre !== '';
     }
 
     public static function deviceEnabled(): bool
     {
-        $config = Config::getInstance()->object()->OPNsense->U5GWan;
-        return isset($config->deviceEnabled) ? (string) $config->deviceEnabled === '1' : self::enabled();
+        $enabled = (string) (new Settings())->deviceEnabled;
+        return $enabled !== '' ? $enabled === '1' : self::enabled();
     }
 
     public static function enabled(): bool
