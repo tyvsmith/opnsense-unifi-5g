@@ -559,14 +559,14 @@ class ManagedWan
         }
         $gre = $device->greInterface();
         if ($gre === '') {
-            return gettext('missing GRE tunnel');
+            return gettext('The GRE tunnel is missing.');
         }
         $interface = self::assignment($gre);
         if ($interface === null) {
-            return gettext('missing interface assignment');
+            return gettext('The interface assignment is missing.');
         }
         if ($device->assignment() === null) {
-            return gettext('interface assignment changed');
+            return gettext('The interface assignment has changed.');
         }
         $model = new Gateways();
         $expectIpv6 = ($ipv6 ?? $device->ipv6Enabled()) &&
@@ -574,14 +574,14 @@ class ManagedWan
         foreach ($expectIpv6 ? [4, 6] : [4] as $family) {
             $gateway = $device->gateway($family, $model);
             if ($gateway === null) {
-                return $family === 4 ? gettext('missing IPv4 gateway') : gettext('missing IPv6 gateway');
+                return $family === 4 ? gettext('The IPv4 gateway is missing.') : gettext('The IPv6 gateway is missing.');
             }
             if (!Device::gatewayMatches($gateway, $family, $interface)) {
-                return $family === 4 ? gettext('IPv4 gateway reassigned') : gettext('IPv6 gateway reassigned');
+                return $family === 4 ? gettext('The IPv4 gateway was reassigned.') : gettext('The IPv6 gateway was reassigned.');
             }
             if ($family === 4 && (string) Config::getInstance()->object()->interfaces->$interface->gateway !==
                 (string) $gateway->name) {
-                return gettext('IPv4 gateway assignment changed');
+                return gettext('The IPv4 gateway assignment has changed.');
             }
         }
         return null;

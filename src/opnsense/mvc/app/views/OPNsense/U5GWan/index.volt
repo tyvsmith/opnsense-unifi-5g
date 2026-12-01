@@ -7,6 +7,7 @@ $(function () {
     const page = $('#u5g-settings');
     const status = $('#u5g-result');
     const modalError = $('#u5g-dialog-error');
+    const misconfigured = $('#u5g-dialog-misconfigured');
     const save = $('#btn_u5g-device-dialog_save');
     const advanced = $('#show_advanced_u5g-device-dialog');
     let settings = {};
@@ -236,6 +237,11 @@ $(function () {
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
         [4, 6].forEach(family => loadMonitor(family, row?.gateways[family]));
         $('#u5g-locked').toggleClass('hidden', !edit);
+        const problem = row?.statusDetail || '';
+        misconfigured.find('.u5g-problem').text(problem);
+        misconfigured.find('.u5g-save-repair-help').toggleClass('hidden', !row?.repairOnSave);
+        misconfigured.find('.u5g-apply-help').toggleClass('hidden', Boolean(row?.repairOnSave));
+        misconfigured.toggleClass('hidden', !problem);
         notify(modalError, '');
         clearFormValidation(form.attr('id'));
         dialog.find('.modal-title').text(page.data(edit ? 'edit-title' : 'add-title'));
@@ -397,7 +403,7 @@ $(function () {
     });
     dialog.on('shown.bs.modal', function () { field('modem').focus(); });
     dialog.on('hide.bs.modal', function () { field('modem').typeahead('hide'); });
-    dialog.find('.modal-body').prepend(modalError, $('#u5g-nat-error'), $('#u5g-locked'));
+    dialog.find('.modal-body').prepend(modalError, misconfigured, $('#u5g-nat-error'), $('#u5g-locked'));
     load();
 });
 </script>
@@ -536,6 +542,14 @@ $(function () {
     {{ lang._('The interface name is fixed after creation.') }}
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
+<div id="u5g-dialog-misconfigured" class="alert alert-danger hidden" role="alert">
+    <strong>{{ lang._('Misconfigured') }}</strong>
+    <p>
+        <span class="u5g-problem"></span>
+        <span class="u5g-save-repair-help">{{ lang._('Click Save and Repair, then Apply.') }}</span>
+        <span class="u5g-apply-help">{{ lang._('Close this dialog, then click Apply.') }}</span>
+    </p>
+</div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
 <div id="u5g-tunnel-warning" class="text-warning">
     <small>{{ lang._('The modem defines the addresses needed, using incorrect ones will result in no connection.') }}</small>

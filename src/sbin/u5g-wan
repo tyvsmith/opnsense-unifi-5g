@@ -543,7 +543,7 @@ function changeManagedWans(string $action, array $args, array &$current): array
                 $problem = ManagedWan::configurationProblem($device, $options['ipv6'] ?? null);
                 if ($problem !== null && empty($options['repair']) && $settings->shouldEnable($device)) {
                     $label = $device->repairData()['description'] ?? ($device->greInterface() ?: $device->id);
-                    throw new InvalidArgumentException(sprintf(gettext('%s is misconfigured (%s). Queue a repair before applying.'), $label, $problem));
+                    throw new InvalidArgumentException(sprintf(gettext('%s is misconfigured. %s Queue a repair before applying.'), $label, $problem));
                 }
             }
         }
