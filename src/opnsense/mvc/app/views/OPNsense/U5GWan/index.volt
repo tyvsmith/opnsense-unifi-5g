@@ -319,9 +319,10 @@ $(function () {
                     <tr id="u5g-device-row" class="hidden">
                         <td><input type="checkbox" id="u5g-select" aria-label="{{ lang._('Select device') }}"></td>
                         <td>
-                            <button type="button" id="u5g-enabled" class="btn btn-xs btn-link command-toggle"
+                            <button type="button" id="u5g-enabled" class="btn btn-link command-toggle"
+                                    style="color: inherit; font-size: inherit; padding: 0;"
                                     role="checkbox" aria-checked="false" aria-label="{{ lang._('Enable device') }}">
-                                <i class="fa fa-fw fa-square-o" aria-hidden="true"></i>
+                                <i class="fa fa-fw fa-square-o text-muted" aria-hidden="true"></i>
                             </button>
                         </td>
                         <td id="u5g-wan"></td>
