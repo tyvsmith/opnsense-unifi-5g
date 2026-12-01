@@ -130,6 +130,14 @@ function configureNativeLease(array $attachment, bool $enable, bool $renew = fal
     }
 }
 
+function retireLeaseTable(string $name): void
+{
+    exec('/sbin/pfctl -s Tables', $tables, $code);
+    if ($code === 0 && in_array($name, array_map('trim', $tables), true)) {
+        run('/sbin/pfctl -t ' . escapeshellarg($name) . ' -T kill');
+    }
+}
+
 function reconcile(array $current, array $desired, bool $repair = false): void
 {
     $changed = $current !== $desired;
@@ -156,6 +164,9 @@ function reconcile(array $current, array $desired, bool $repair = false): void
     } elseif (is_file(RUNTIME)) {
         unlink(RUNTIME);
         reloadFilter();
+        if (preg_match('/^__u5g_opt[0-9]+_lease$/D', $current['alias'] ?? '')) {
+            retireLeaseTable($current['alias']);
+        }
     }
 }
 
@@ -329,7 +340,7 @@ function diagnostics(): array
     }
     $address = count($lease) === 1 ? $lease[0]['ipaddr'] : '';
     $lifetime = $address !== '' && ctype_digit((string) $lease[0]['vltime']) ? (int) $lease[0]['vltime'] : null;
-    $alias = $settings->aliasName();
+    $alias = $settings->leaseTable();
     $aliasReady = null;
     if ($address !== '' && $alias !== '') {
         exec('/sbin/pfctl -t ' . escapeshellarg($alias) . ' -T show 2>/dev/null', $entries, $code);
@@ -365,7 +376,7 @@ function diagnostics(): array
         'available' => true, 'device' => $device,
         'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
         'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
-        'aliasReady' => $aliasReady, 'gateways' => $monitors,
+        'aliasReady' => $aliasReady, 'savedNat' => $settings->usesSavedNat(), 'gateways' => $monitors,
     ];
 }
 
@@ -492,6 +503,25 @@ function main(array $args): int
         if ($current && !isset($current['modem'])) {
             $current['modem'] = ManagedWan::tunnel()['remote-addr'] ?? '';
         }
+        $migrated = false;
+        $oldTable = '';
+        $settings = new Settings();
+        if ($action === 'activate' && $managed && $settings->usesSavedNat()) {
+            if ((string) $settings->managedAlias !== '') {
+                $oldTable = $settings->leaseTable();
+            }
+            $config = Config::getInstance()->lock();
+            try {
+                $migrated = ManagedWan::migrateSavedNat();
+                if ($migrated) {
+                    $config->save();
+                }
+            } catch (InvalidArgumentException $error) {
+                fwrite(STDERR, "UniFi 5G WAN kept its saved rules: " . $error->getMessage() . PHP_EOL);
+            } finally {
+                $config->unlock();
+            }
+        }
         $before = $managed && in_array($action, ['apply-managed', 'delete-managed', 'remove'], true)
             ? managedMonitorRoutes() : [];
         if ($action === 'remove' && !$managed && !$current) {
@@ -564,8 +594,11 @@ function main(array $args): int
             if ($before) {
                 removeRetiredMonitorRoutes($before);
             }
-        } elseif ($action === 'activate' && ManagedWan::enabled()) {
+        } elseif ($action === 'activate' && ($migrated || ManagedWan::enabled())) {
             reloadFilter();
+            if ($migrated && $oldTable !== '') {
+                retireLeaseTable($oldTable);
+            }
         }
         if ($action === 'apply-managed') {
             $config = Config::getInstance()->lock();
