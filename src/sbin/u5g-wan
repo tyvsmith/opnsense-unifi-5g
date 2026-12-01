@@ -265,18 +265,32 @@ function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string
 function planCreation(Device $device, array $saved, array $monitors, bool $ipv6, bool $nat): array
 {
     $modem = $saved['modem'];
-    return ManagedWan::proposal(
+    $keepAutomatic = [];
+    foreach ($saved['gateways'] as $gateway) {
+        $family = $gateway['family'];
+        if ($monitors[$family] === 'auto' && !empty($gateway['automatic'])) {
+            $monitors[$family] = $gateway['monitor'];
+            $keepAutomatic[$family] = true;
+        }
+    }
+    $plan = ManagedWan::proposal(
         $modem, modemParent($modem), $ipv6, $nat,
         preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? '')),
         $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id
     );
+    foreach ($plan['gateways'] as $name => $gateway) {
+        if (isset($keepAutomatic[$gateway['family']])) {
+            $plan['gateways'][$name]['automatic'] = true;
+        }
+    }
+    return $plan;
 }
 
 function refreshCreation(Device $device, array $saved): array
 {
     $monitors = [];
     foreach ($saved['gateways'] as $gateway) {
-        $monitors[$gateway['family']] = $gateway['monitor'];
+        $monitors[$gateway['family']] = !empty($gateway['automatic']) ? 'auto' : $gateway['monitor'];
     }
     return planCreation($device, $saved, $monitors, $saved['ipv6'], $saved['nat']);
 }
@@ -491,9 +505,20 @@ function stageSettings(string $action, array $args): void
                         'inet' => $monitor4, 'inet6' => $monitor6,
                     ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
                 } else {
+                    $previous = $device->pendingOptions();
+                    foreach ([4, 6] as $family) {
+                        if ($options["monitor$family"] === 'auto' && !empty($previous["automaticMonitor$family"])) {
+                            $options["monitor$family"] = $previous["monitor$family"];
+                            $options["automaticMonitor$family"] = true;
+                        }
+                    }
                     $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
-                    foreach ($plan['gateways'] as $family => $change) {
-                        $options["monitor$family"] = $change['monitor'];
+                    foreach ([4, 6] as $family) {
+                        unset($options["monitor$family"], $options["automaticMonitor$family"]);
+                        if (isset($plan['gateways'][$family])) {
+                            $options["monitor$family"] = $plan['gateways'][$family]['monitor'];
+                            $options["automaticMonitor$family"] = $plan['gateways'][$family]['automatic'];
+                        }
                     }
                     $changed = $plan['endpoint'] || $plan['gateways'] ||
                         $options['ipv6'] !== $device->ipv6Enabled() || $options['nat'] !== $device->natEnabled();

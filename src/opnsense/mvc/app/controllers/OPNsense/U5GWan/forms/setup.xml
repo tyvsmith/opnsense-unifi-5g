@@ -28,19 +28,29 @@
         <advanced>true</advanced>
     </field>
     <field>
+        <id>u5g-monitor4-mode</id>
+        <label>IPv4 Gateway Monitor IP</label>
+        <type>dropdown</type>
+        <advanced>true</advanced>
+        <help>Automatic selects an unused public DNS address. Choose Single host to enter another public IPv4 address.</help>
+    </field>
+    <field>
         <id>u5g-monitor4</id>
-        <label>IPv4 monitor IP</label>
+        <label>IPv4 monitor address</label>
         <type>text</type>
         <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to select an unused public address for IPv4 monitoring.</help>
+    </field>
+    <field>
+        <id>u5g-monitor6-mode</id>
+        <label>IPv6 Gateway Monitor IP</label>
+        <type>dropdown</type>
+        <advanced>true</advanced>
+        <help>Automatic selects an unused public DNS address. Choose Single host to enter another public IPv6 address.</help>
     </field>
     <field>
         <id>u5g-monitor6</id>
-        <label>IPv6 monitor IP</label>
+        <label>IPv6 monitor address</label>
         <type>text</type>
         <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to select an unused public address for IPv6 monitoring.</help>
     </field>
 </form>

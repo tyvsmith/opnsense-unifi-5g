@@ -42,6 +42,16 @@ foreach ([['192.0.2.31', []], ['192.0.2.30', ['gre0']]] as [$modem, $managed]) {
 
 $available = ['1.1.1.1', '8.8.8.8', '208.67.222.222'];
 $occupied = static fn (string $address): bool => !in_array($address, $available, true) || $address === '8.8.8.8';
+expect(ManagedWan::monitorSelection('2001:4860:4860:0:0:0:0:8888', '2001:4860:4860::8888') === [
+    'monitor' => '2001:4860:4860::8888', 'automatic' => true,
+], 'Keep Automatic for an equivalent address');
+expect(ManagedWan::monitorSelection('8.8.8.8', '1.1.1.1') === [
+    'monitor' => '8.8.8.8', 'automatic' => false,
+], 'Use the address edited in the gateway');
+expect(ManagedWan::monitorSelection('8.8.8.8', '') === [
+    'monitor' => '8.8.8.8', 'automatic' => false,
+], 'Keep existing addresses with unknown provenance explicit');
+expect(in_array('1.1.1.1', ManagedWan::publicMonitors()[4], true), 'Expose the IPv4 pool to the picker');
 expect(
     ManagedWan::monitor(4, 'auto', ['1.1.1.1'], $occupied) === '208.67.222.222',
     'Skip DNS and host routes and use a candidate beyond the OPNsense list'
@@ -92,6 +102,7 @@ $gatewayPlan = ManagedWan::gatewayPlan(
     'WAN_U5G_2', true, ['inet' => 'auto', 'inet6' => '2001:4860:4860::8888'], [], ['1.1.1.1'], $occupied
 );
 expect(!in_array($gatewayPlan['WAN_U5G_2_V4']['monitor'], ['1.1.1.1', '8.8.8.8'], true), 'Find an unused IPv4 monitor');
+expect($gatewayPlan['WAN_U5G_2_V4']['automatic'] === true, 'Remember that the proposed address was automatic');
 expect(
     $gatewayPlan['WAN_U5G_2_V6'] === ['family' => 'inet6', 'monitor' => '2001:4860:4860::8888'],
     'Derive the IPv6 name and keep its monitor'

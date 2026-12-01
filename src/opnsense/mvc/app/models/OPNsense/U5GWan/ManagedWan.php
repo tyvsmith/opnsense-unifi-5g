@@ -119,6 +119,20 @@ class ManagedWan
         );
     }
 
+    public static function publicMonitors(): array
+    {
+        return self::MONITORS;
+    }
+
+    public static function monitorSelection(string $address, string $automaticAddress): array
+    {
+        $packed = @inet_pton($address);
+        return [
+            'monitor' => $packed === false ? $address : inet_ntop($packed),
+            'automatic' => $packed !== false && $packed === @inet_pton($automaticAddress),
+        ];
+    }
+
     public static function interfaceDescription(string $description, array $existing): string
     {
         $taken = array_map('strtoupper', $existing);
@@ -150,6 +164,9 @@ class ManagedWan
                 'family' => $family,
                 'monitor' => self::monitor($version, $monitors[$family], $reserved, $hasHostRoute),
             ];
+            if ($monitors[$family] === 'auto') {
+                $result[$name]['automatic'] = true;
+            }
         }
         return $result;
     }
@@ -281,19 +298,29 @@ class ManagedWan
                 ($item !== null && (string) $item->interface !== $interface)) {
                 throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
             }
-            $target = $options["monitor$family"];
-            $saved = (string) ($item?->monitor ?? '');
-            $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
-                self::monitor($family, $target, $reserved, $hasHostRoute);
-            if ($item !== null) {
-                if ($monitor !== $saved) {
-                    $changes[$family] = ['id' => $id, 'monitor' => $monitor];
-                }
+            $target = $options["monitor$family"] ?? ($item === null ? 'auto' : '');
+            if ($target === '') {
                 continue;
             }
-
-            $description = (string) $config->interfaces->$interface->descr;
-            $changes[6] = ['name' => self::gatewayName($description, 6, $names), 'monitor' => $monitor];
+            $saved = (string) ($item?->monitor ?? '');
+            $current = self::monitorSelection($saved, $settings->{"automaticMonitor$family"});
+            $automatic = $target === 'auto' || !empty($options["automaticMonitor$family"]);
+            if ($target === 'auto' && $current['automatic']) {
+                $target = $saved;
+            }
+            $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
+                self::monitor($family, $target, $reserved, $hasHostRoute);
+            if ($monitor === $saved && $automatic === $current['automatic']) {
+                continue;
+            }
+            $change = ['monitor' => $monitor, 'automatic' => $automatic];
+            if ($item !== null) {
+                $change['id'] = $id;
+            } else {
+                $description = (string) $config->interfaces->$interface->descr;
+                $change['name'] = self::gatewayName($description, $family, $names);
+            }
+            $changes[$family] = $change;
         }
         return ['interface' => $interface, 'gateways' => $changes, 'endpoint' => $endpoint];
     }
@@ -316,7 +343,7 @@ class ManagedWan
             $gre->serializeToConfig();
         }
         $gateways = new Gateways();
-        foreach ($plan['gateways'] as $change) {
+        foreach ($plan['gateways'] as $family => $change) {
             if (isset($change['id'])) {
                 $item = $gateways->getNodeByReference('gateway_item.' . $change['id']);
                 $item->monitor = $change['monitor'];
@@ -325,6 +352,7 @@ class ManagedWan
                     'family' => 'inet6', 'monitor' => $change['monitor'],
                 ]);
             }
+            $settings->{"automaticMonitor$family"} = $change['automatic'] ? $change['monitor'] : '';
         }
         $gateways->serializeToConfig();
         $settings->ipv6Enabled = $options['ipv6'] ? '1' : '0';
@@ -390,8 +418,10 @@ class ManagedWan
         (new InterfaceField())->resetStaticOptions();
         $gateways = new Gateways();
         foreach ($plan['gateways'] as $name => $gateway) {
-            $slot = $gateway['family'] === 'inet6' ? 'managedGateway' : 'managedGateway4';
+            $family = $gateway['family'] === 'inet6' ? 6 : 4;
+            $slot = $family === 6 ? 'managedGateway' : 'managedGateway4';
             $settings->$slot = self::addGateway($gateways, $interface, $name, $gateway);
+            $settings->{"automaticMonitor$family"} = !empty($gateway['automatic']) ? $gateway['monitor'] : '';
         }
         $gateways->serializeToConfig();
 

@@ -23,6 +23,8 @@
                 <pendingEnabled type="TextField"/>
                 <ipv6Enabled type="TextField"/>
                 <natEnabled type="TextField"/>
+                <automaticMonitor4 type="TextField"/>
+                <automaticMonitor6 type="TextField"/>
                 <pendingOptions type="TextField"/>
                 <pendingCreate type="TextField"/>
                 <managedGre type="TextField">

@@ -43,15 +43,22 @@ class ServiceController extends ApiControllerBase
             ];
             foreach ([4, 6] as $family) {
                 $gateway = $saved->gateway($family, $gateways);
-                if ($gateway !== null) {
-                    $row['gateways'][$family] = [
-                        'name' => (string) $gateway->name, 'monitor' => (string) $gateway->monitor,
-                    ];
+                $staged = $draft["monitor$family"] ?? '';
+                if ($staged !== '' && $staged !== 'auto') {
+                    $row['gateways'][$family] = ManagedWan::monitorSelection(
+                        $staged, !empty($draft["automaticMonitor$family"]) ? $staged : ''
+                    ) + ['name' => (string) ($gateway?->name ?? '')];
+                } elseif ($gateway !== null) {
+                    $row['gateways'][$family] = ManagedWan::monitorSelection(
+                        (string) $gateway->monitor, $saved->{"automaticMonitor$family"}
+                    ) + ['name' => (string) $gateway->name];
                 }
             }
             foreach ($creation['gateways'] ?? [] as $name => $gateway) {
                 $family = $gateway['family'] === 'inet' ? 4 : 6;
-                $row['gateways'][$family] = ['name' => $name, 'monitor' => $gateway['monitor']];
+                $row['gateways'][$family] = ManagedWan::monitorSelection(
+                    $gateway['monitor'], !empty($gateway['automatic']) ? $gateway['monitor'] : ''
+                ) + ['name' => $name];
             }
             if ($saved->appliedEnabled()) {
                 $status = $diagnostics[$id] ?? [];
@@ -79,6 +86,7 @@ class ServiceController extends ApiControllerBase
             'rows' => $rows,
             'allowMultiple' => $settings->multiple(),
             'networks' => $networks,
+            'publicMonitors' => ManagedWan::publicMonitors(),
             'nat4Error' => ManagedWan::natError($mode, false),
             'nat6Error' => ManagedWan::natError($mode, true),
         ];

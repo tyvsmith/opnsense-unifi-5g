@@ -176,10 +176,32 @@ $(function () {
             settings[field('ipv6').is(':checked') ? 'nat6Error' : 'nat4Error'] : '';
     }
 
+    function loadMonitor(family, gateway) {
+        const name = 'monitor' + family;
+        const choices = settings.publicMonitors[family];
+        const address = gateway?.monitor || '';
+        const automatic = !address || gateway.automatic;
+        const group = $('<optgroup>').attr('label', page.data('public-dns'));
+        choices.forEach(ip => group.append(new Option(ip, ip)));
+        field(name).val(address);
+        field(name + '-mode').empty().append(
+            new Option(page.data('automatic'), 'auto'),
+            new Option(page.data('single-host'), 'single'),
+            group
+        ).val(automatic ? 'auto' : choices.includes(address) ? address : 'single')
+            .data('automatic-address', automatic ? address : '').selectpicker('refresh');
+    }
+
     function dialogState() {
         const expanded = advanced.hasClass('fa-toggle-on');
         const ipv6 = field('ipv6').is(':checked');
-        field('monitor6').closest('tr').toggle(expanded && ipv6);
+        [4, 6].forEach(function (family) {
+            const name = 'monitor' + family;
+            const mode = field(name + '-mode');
+            const visible = expanded && (family === 4 || ipv6);
+            mode.closest('tr').toggle(visible);
+            field(name).closest('tr').toggle(visible && mode.val() === 'single');
+        });
         ['description', 'ipv6', 'nat'].forEach(function (name) {
             field(name).closest('tr').toggle(expanded);
         });
@@ -197,11 +219,7 @@ $(function () {
         suggestions = [];
         field('description').val(row?.wan || '').prop('readonly', edit);
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
-        [4, 6].forEach(function (family) {
-            const gateway = row?.gateways[family];
-            const stagedMonitor = row?.draft['monitor' + family];
-            field('monitor' + family).val(stagedMonitor && stagedMonitor !== 'auto' ? stagedMonitor : gateway?.monitor || '');
-        });
+        [4, 6].forEach(family => loadMonitor(family, row?.gateways[family]));
         $('#u5g-locked').toggleClass('hidden', !edit);
         notify(modalError, '');
         clearFormValidation(form.attr('id'));
@@ -228,7 +246,19 @@ $(function () {
         }
         const data = {modem: field('modem').val().trim()};
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
-        ['monitor4', 'monitor6'].forEach(name => data[name] = field(name).val().trim());
+        for (const family of [4, 6]) {
+            if (family === 6 && data.ipv6 === '0') {
+                continue;
+            }
+            const name = 'monitor' + family;
+            const mode = field(name + '-mode').val();
+            const input = field(name);
+            if (mode === 'single' && !input.val().trim()) {
+                showMonitorError(name, page.data('monitor-required'));
+                return;
+            }
+            data[name] = mode === 'single' ? input.val().trim() : mode === 'auto' ? '' : mode;
+        }
         if (editing) {
             data.id = editing.id;
         } else {
@@ -244,6 +274,10 @@ $(function () {
                 dialog.modal('hide');
             } else {
                 if (response.field && response.message) {
+                    if (['monitor4', 'monitor6'].includes(response.field)) {
+                        showMonitorError(response.field, response.message);
+                        return;
+                    }
                     const input = field(response.field);
                     if (input.closest('[data-advanced="true"]').length && !advanced.hasClass('fa-toggle-on')) {
                         advanced.trigger('click');
@@ -255,6 +289,21 @@ $(function () {
                 }
             }
         });
+    }
+
+    function showMonitorError(name, message) {
+        if (!advanced.hasClass('fa-toggle-on')) {
+            advanced.trigger('click');
+        }
+        dialogState();
+        const mode = field(name + '-mode');
+        const input = mode.val() === 'single' ? field(name) : mode;
+        handleFormValidation(form.attr('id'), {[input.attr('id')]: message});
+        if (input === mode) {
+            mode.closest('.bootstrap-select').find('button.dropdown-toggle').focus();
+        } else {
+            input.focus();
+        }
     }
 
     field('service').on('change', function () { run('setService', {enabled: this.checked ? '1' : '0'}); });
@@ -289,6 +338,18 @@ $(function () {
         confirmDelete(id);
     });
     field('ipv6').add(field('nat')).on('change', dialogState);
+    [4, 6].forEach(function (family) {
+        const name = 'monitor' + family;
+        field(name + '-mode').on('change', function () {
+            const mode = $(this).val();
+            const address = mode === 'auto' ? $(this).data('automatic-address') : mode;
+            if (mode !== 'single' && address) {
+                field(name).val(address);
+            }
+            clearFormValidation(form.attr('id'));
+            dialogState();
+        });
+    });
     advanced.on('click', () => setTimeout(dialogState, 0));
     save.on('click', saveDevice);
     form.on('submit', function (event) {
@@ -303,6 +364,10 @@ $(function () {
 </script>
 
 <div id="u5g-settings"
+     data-automatic="{{ lang._('Automatic') }}"
+     data-single-host="{{ lang._('Single host') }}"
+     data-public-dns="{{ lang._('Public DNS servers') }}"
+     data-monitor-required="{{ lang._('Enter an IP address for this address family.') }}"
      data-enabled="{{ lang._('Enabled') }}"
      data-disabled="{{ lang._('Disabled') }}"
      data-failed="{{ lang._('Could not apply the 5G WAN settings.') }}"
