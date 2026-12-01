@@ -53,7 +53,10 @@ configured modem uses native monitor routes. With two configured, the plugin
 pins each enabled IPv4 monitor to its GRE. Pinning stays in place if you pause
 one modem because OPNsense can recreate its GRE when the parent interface
 changes. Keep those monitor addresses dedicated to those gateways. Check both
-links under **System → Gateways → Status**.
+links under **System → Gateways → Status**. Leave **Source NAT** enabled so
+the plugin can translate IPv4 to the shared GRE address on both interfaces.
+If you supply your own rules, use the literal GRE address as the IPv4
+translation target.
 
 For client failover, select an OPNsense gateway group in the LAN firewall
 rules and assign the modems different tiers. The two tunnels share an IPv4

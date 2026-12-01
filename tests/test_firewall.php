@@ -6,6 +6,7 @@ namespace OPNsense\Firewall {
         public array $tables = [];
         public array $rules = [];
         public array $filters = [];
+        public array $registeredNat = [];
 
         public function registerFilterRule(int $priority, array $rule): void
         {
@@ -19,6 +20,7 @@ namespace OPNsense\Firewall {
 
         public function registerSourceNatRule(int $priority, array $rule): void
         {
+            $this->registeredNat[] = $rule;
             $this->rules[$rule['ipprotocol']] = $rule + ['priority' => $priority];
         }
     }
@@ -99,6 +101,11 @@ namespace {
         return ['mode' => $GLOBALS['mode']];
     }
 
+    function filter_auto_source_nat(Plugin $firewall): array
+    {
+        return ['opt9' => ['lan' => true]];
+    }
+
     function is_ipaddrv4(string $address): bool
     {
         return filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
@@ -122,7 +129,6 @@ namespace {
             throw new RuntimeException('Generated IPv6 Source NAT does not use the lease table.');
         }
     }
-    echo "Firewall registration checks passed\n";
     ManagedWan::$pinned = true;
     $firewall = new Plugin();
     u5g_wan_firewall($firewall);
@@ -132,4 +138,19 @@ namespace {
         $block['from'] !== ManagedWan::LOCAL || $block['icmptype'] !== 'echoreq') {
         throw new RuntimeException('A monitor can escape through an unrelated interface.');
     }
+    $GLOBALS['mode'] = 'hybrid';
+    Settings::$natEnabled = true;
+    $firewall = new Plugin();
+    u5g_wan_firewall($firewall);
+    [$staticPort, $automatic] = $firewall->registeredNat;
+    foreach ([$staticPort, $automatic] as $rule) {
+        if ($rule['target'] !== ManagedWan::LOCAL || $rule['source'] !== ['network' => 'lan'] ||
+            $rule['interface'] !== 'opt9' || $rule['ipprotocol'] !== 'inet') {
+            throw new RuntimeException('Overlapping GRE IPv4 Source NAT must preserve native scope and use the literal address.');
+        }
+    }
+    if ($staticPort['dstport'] !== 500 || !$staticPort['staticnatport'] || $automatic['staticnatport']) {
+        throw new RuntimeException('The native IPsec static-port exception was lost.');
+    }
+    echo "Firewall registration checks passed\n";
 }
