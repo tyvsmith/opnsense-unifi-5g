@@ -2,10 +2,21 @@
 
 ## Build and test
 
-On FreeBSD 15.1 amd64, copy `src/`, `Makefile`, `pkg-descr`, and the `+*`
-hooks into `net/u5g-wan` in an OPNsense plugins checkout at the `26.7.10` tag.
-Run `make package` in that directory. The package appears in `work/pkg/`
-with origin `opnsense/os-u5g-wan`.
+On FreeBSD 15.1 amd64, stage the plugin in an OPNsense plugins checkout at
+the `26.7.10` tag. From this repository, set `OPNSENSE_PLUGINS` to the
+checkout’s absolute path and run:
+
+```sh
+native="$OPNSENSE_PLUGINS/net/u5g-wan"
+mkdir -p "$native"
+cp -R src Makefile pkg-descr +POST_INSTALL +PRE_DEINSTALL +POST_DEINSTALL "$native/"
+install -d "$native/src/share/licenses/os-u5g-wan"
+install -m 644 LICENSE "$native/src/share/licenses/os-u5g-wan/LICENSE"
+make -C "$native" package
+```
+
+The package appears in `work/pkg/` under the staged plugin directory, with
+origin `opnsense/os-u5g-wan`.
 
 Run `./tests/run.sh` with Python and PHP to test the lease observer and WAN
 planner.
@@ -19,7 +30,7 @@ after a final release so subsequent candidates sort above it.
 ## Runtime and firmware checks
 
 The DHCPv6 override requests IA_NA only. The lease wrapper suppresses unsolicited
-modem DNS options. The observer keeps the dedicated External alias and the
+modem DNS options. The observer keeps the generated PF lease table and the
 gateway monitor synchronized with the usable GRE address.
 
 OPNsense 26.7.10 rejects DHCPv6 on tunnel assignments in the generic Interfaces
