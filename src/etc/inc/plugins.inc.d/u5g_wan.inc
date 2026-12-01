@@ -7,12 +7,13 @@ use OPNsense\U5GWan\Settings;
 
 function u5g_wan_firewall(Plugin $fw): void
 {
-    foreach ((new Settings())->devices() as $device) {
-        u5g_wan_device_rules($fw, $device);
+    $settings = new Settings();
+    foreach ($settings->devices() as $device) {
+        u5g_wan_device_rules($fw, $device, $settings->overlappingGre());
     }
 }
 
-function u5g_wan_device_rules(Plugin $fw, Device $settings): void
+function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
 {
     $tunnel = ManagedWan::tunnel($settings);
     if ($tunnel && ManagedWan::enabledAssignment($tunnel['greif']) !== null) {
@@ -38,7 +39,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
         return;
     }
 
-    if ($monitor = ManagedWan::pinnedMonitor($settings)) {
+    if ($overlap && ($monitor = ManagedWan::pinnedMonitor($settings))) {
         $probe = [
             'quick' => true,
             'direction' => 'out',
@@ -83,8 +84,8 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
     // Match after saved rules (50/100) and before native automatic rules (200).
     if ($mode === 'advanced') {
         $fw->registerSourceNatRule(150, $rule + ['ipprotocol' => 'inet'] +
-            ($monitor ? ['target' => ManagedWan::LOCAL] : []));
-    } elseif ($monitor) {
+            ($overlap ? ['target' => ManagedWan::LOCAL] : []));
+    } elseif ($overlap) {
         // PF may omit the duplicate address from the second GRE's dynamic
         // table. Keep the native network and IPsec port scopes with a literal target.
         $networks = filter_auto_source_nat($fw)[$interface] ?? [];
@@ -114,8 +115,9 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
 
 function u5g_wan_services(): array
 {
-    if (!array_filter((new Settings())->devices(), static fn (Device $device) =>
-        $device->leaseEnabled() || ManagedWan::pinnedMonitor($device) !== null
+    $settings = new Settings();
+    if (!array_filter($settings->devices(), static fn (Device $device) =>
+        $device->leaseEnabled() || ($settings->overlappingGre() && ManagedWan::pinnedMonitor($device) !== null)
     )) {
         return [];
     }

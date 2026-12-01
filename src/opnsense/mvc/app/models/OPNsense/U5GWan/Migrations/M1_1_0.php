@@ -5,7 +5,6 @@ namespace OPNsense\U5GWan\Migrations;
 use OPNsense\Base\BaseModelMigration;
 use OPNsense\Core\Config;
 use OPNsense\U5GWan\Device;
-use OPNsense\U5GWan\ManagedWan;
 
 class M1_1_0 extends BaseModelMigration
 {
@@ -32,7 +31,7 @@ class M1_1_0 extends BaseModelMigration
             $model->serviceEnabled = '1';
         }
         if ($device->deviceEnabled === '') {
-            $device->deviceEnabled = ManagedWan::enabled($device) ? '1' : '0';
+            $device->deviceEnabled = $device->appliedEnabled() ? '1' : '0';
         }
         $device->iaid = (string) Device::FIRST_IAID;
     }

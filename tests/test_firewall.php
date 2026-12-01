@@ -51,6 +51,12 @@ namespace OPNsense\U5GWan {
     class Settings
     {
         public static bool $natEnabled = true;
+        public static bool $overlap = false;
+
+        public function overlappingGre(): bool
+        {
+            return self::$overlap;
+        }
 
         public function devices(): array
         {
@@ -115,6 +121,7 @@ namespace {
             throw new RuntimeException('Generated IPv6 Source NAT does not use the lease table.');
         }
     }
+    Settings::$overlap = true;
     ManagedWan::$pinned = true;
     $firewall = new Plugin();
     u5g_wan_firewall($firewall);
@@ -124,6 +131,7 @@ namespace {
         $block['from'] !== ManagedWan::LOCAL || $block['icmptype'] !== 'echoreq') {
         throw new RuntimeException('A monitor can escape through an unrelated interface.');
     }
+    ManagedWan::$pinned = false;
     $GLOBALS['mode'] = 'hybrid';
     Settings::$natEnabled = true;
     $firewall = new Plugin();

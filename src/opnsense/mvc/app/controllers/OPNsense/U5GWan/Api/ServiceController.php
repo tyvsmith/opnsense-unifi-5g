@@ -20,36 +20,40 @@ class ServiceController extends ApiControllerBase
         $networks = [];
         $enabled = ManagedWan::serviceEnabled();
         $diagnostics = [];
-        if (array_filter($settings->devices(), ManagedWan::enabled(...))) {
+        if (array_filter($settings->devices(), static fn ($device) => $device->appliedEnabled())) {
             $diagnostics = json_decode($backend->configdRun('u5gwan diagnostics'), true) ?? [];
         }
         foreach ($settings->devices() as $id => $saved) {
             $draft = $saved->pendingOptions();
             $tunnel = ManagedWan::tunnel($saved);
-            $device = $tunnel['greif'] ?? '';
-            $assignment = ManagedWan::assignment($device);
+            $creation = $saved->pendingCreate();
+            $device = $saved->greInterface();
+            $assignment = $saved->assignment();
             $gateways = new Gateways();
             $row = [
                 'id' => $id,
-                'wan' => (string) ($config->interfaces->{$assignment}->descr ?? $device),
-                'modem' => $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
-                'enabled' => ManagedWan::deviceEnabled($saved),
-                'ipv6' => $draft['ipv6'] ?? $saved->ipv6Enabled(),
-                'nat' => $draft['nat'] ?? $saved->natEnabled(),
+                'wan' => $creation['description'] ?? (string) ($config->interfaces->{$assignment}->descr ?? $device),
+                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
+                'enabled' => $saved->configuredEnabled(),
+                'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
+                'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
                 'draft' => $draft,
                 'gateways' => [],
-                'status' => gettext('Disabled'),
+                'status' => $creation ? gettext('Apply required') : gettext('Disabled'),
             ];
-            foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-                $uuid = $saved->$field;
-                $gateway = $uuid !== '' ? $gateways->getNodeByReference("gateway_item.$uuid") : null;
+            foreach ([4, 6] as $family) {
+                $gateway = $saved->gateway($family, $gateways);
                 if ($gateway !== null) {
                     $row['gateways'][$family] = [
                         'name' => (string) $gateway->name, 'monitor' => (string) $gateway->monitor,
                     ];
                 }
             }
-            if (ManagedWan::enabled($saved)) {
+            foreach ($creation['gateways'] ?? [] as $name => $gateway) {
+                $family = $gateway['family'] === 'inet' ? 4 : 6;
+                $row['gateways'][$family] = ['name' => $name, 'monitor' => $gateway['monitor']];
+            }
+            if ($saved->appliedEnabled()) {
                 $status = $diagnostics[$id] ?? [];
                 $row['status'] = match (true) {
                     empty($status['configured']) => gettext('Apply required'),

@@ -23,16 +23,45 @@ final class Device
         $this->node->$name = $value;
     }
 
+    public function greInterface(): string
+    {
+        return ManagedWan::tunnel($this)['greif'] ?? '';
+    }
+
+    public function assignment(): ?string
+    {
+        return ManagedWan::assignment($this->greInterface());
+    }
+
+    public function configuredEnabled(): bool
+    {
+        return $this->deviceEnabled !== '' ? $this->deviceEnabled === '1' : $this->appliedEnabled();
+    }
+
+    public function appliedEnabled(): bool
+    {
+        return ManagedWan::enabledAssignment($this->greInterface()) !== null;
+    }
+
+    public function gateway(int $family, ?Gateways $gateways = null): ?BaseField
+    {
+        $id = $family === 4 ? $this->managedGateway4 : $this->managedGateway;
+        return $id === '' ? null : ($gateways ?? new Gateways())->getNodeByReference("gateway_item.$id");
+    }
+
+    public function pendingCreate(): array
+    {
+        return json_decode($this->pendingCreate, true) ?: [];
+    }
+
     public function gatewayName(): string
     {
-        return (string) ((new Gateways())->getNodeByReference(
-            'gateway_item.' . (string) $this->managedGateway
-        )?->name ?? '');
+        return (string) ($this->gateway(6)?->name ?? '');
     }
 
     public function leaseTable(): string
     {
-        $interface = ManagedWan::assignment(ManagedWan::device($this)) ?? '';
+        $interface = $this->assignment() ?? '';
         return preg_match('/^opt[0-9]+$/D', $interface) ? "__u5g_{$interface}_lease" : '';
     }
 
@@ -53,7 +82,7 @@ final class Device
 
     public function leaseEnabled(): bool
     {
-        return $this->ipv6Enabled() && ManagedWan::enabled($this);
+        return $this->ipv6Enabled() && $this->appliedEnabled();
     }
 
     public function attachment(): array

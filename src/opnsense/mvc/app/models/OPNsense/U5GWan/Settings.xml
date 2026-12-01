@@ -10,6 +10,7 @@
             <Required>Y</Required>
         </allowMultiple>
         <pendingApply type="TextField"/>
+        <overlappingGre type="BooleanField"/>
         <pendingMonitorRoutes type="TextField"/>
         <devices>
             <device type="ArrayField">
@@ -20,6 +21,7 @@
                 <ipv6Enabled type="TextField"/>
                 <natEnabled type="TextField"/>
                 <pendingOptions type="TextField"/>
+                <pendingCreate type="TextField"/>
                 <managedGre type="TextField">
                     <Mask>/^[a-f0-9-]{36}$/D</Mask>
                 </managedGre>

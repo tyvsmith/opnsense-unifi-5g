@@ -32,6 +32,11 @@ class Settings extends BaseModel
         return (string) $this->allowMultiple === '1';
     }
 
+    public function overlappingGre(): bool
+    {
+        return (string) $this->overlappingGre === '1';
+    }
+
     public function pendingMonitorRoutes(): array
     {
         return json_decode((string) $this->pendingMonitorRoutes, true) ?: [];

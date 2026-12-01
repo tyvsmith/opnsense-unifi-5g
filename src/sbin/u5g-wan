@@ -259,6 +259,25 @@ function provision(string $modem, bool $ipv6, bool $nat, array $overrides, strin
     }
 }
 
+function planCreation(Device $device, array $saved, array $overrides, bool $ipv6, bool $nat): array
+{
+    $modem = $saved['modem'];
+    return ManagedWan::proposal(
+        $modem, modemParent($modem), $ipv6, $nat,
+        preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? '')),
+        $overrides, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id
+    );
+}
+
+function refreshCreation(Device $device, array $saved): array
+{
+    $overrides = [];
+    foreach ($saved['gateways'] as $name => $gateway) {
+        $overrides[$gateway['family']] = [$name, $gateway['monitor']];
+    }
+    return planCreation($device, $saved, $overrides, $saved['ipv6'], $saved['nat']);
+}
+
 function hasHostRoute(string $address): bool
 {
     $family = str_contains($address, ':') ? '-inet6' : '-inet';
@@ -268,7 +287,7 @@ function hasHostRoute(string $address): bool
 
 function managedMonitorRoutes(Device $device): array
 {
-    $gre = ManagedWan::device($device);
+    $gre = $device->greInterface();
     $interface = ManagedWan::assignment($gre);
     $routes = [];
     foreach ((new Gateways())->gatewaysIndexedByName() as $gateway) {
@@ -297,8 +316,9 @@ function removeRetiredMonitorRoutes(array $before): void
     $monitors = array_column((new Gateways())->gatewaysIndexedByName(), 'monitor');
     $inUse = array_map('inet_pton', array_filter(array_merge($dns, $monitors), 'is_ipaddr'));
     $pinned = [];
-    foreach ((new Settings())->devices() as $device) {
-        if ($monitor = ManagedWan::pinnedMonitor($device)) {
+    $settings = new Settings();
+    foreach ($settings->devices() as $device) {
+        if ($settings->overlappingGre() && ($monitor = ManagedWan::pinnedMonitor($device))) {
             $pinned[$monitor['target']] = $monitor['device'];
         }
     }
@@ -330,7 +350,7 @@ function applyManagedWan(Device $settings): void
 {
     // The native interface helpers consume the legacy array from config.inc.
     $GLOBALS['config'] = parse_config();
-    $device = ManagedWan::device($settings);
+    $device = $settings->greInterface();
     if (!preg_match('/^gre[0-9]+$/D', $device)) {
         throw new RuntimeException('Managed GRE is missing. Check the saved interface configuration.');
     }
@@ -381,7 +401,7 @@ function reloadFilter(): void
 function diagnostics(Device $settings): array
 {
     $gateways = (new Gateways())->gatewaysIndexedByName(true);
-    $device = ManagedWan::device($settings);
+    $device = $settings->greInterface();
     if (!preg_match('/^gre[0-9]+$/D', $device)) {
         return ['available' => false];
     }
@@ -459,11 +479,20 @@ function stageSettings(string $action, array $args): void
                 [, , $ipv6, $nat, $monitor4, $monitor6, $name6, $modem] = $args;
                 $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
                     'monitor4' => $monitor4, 'monitor6' => $monitor6, 'name6' => $name6, 'modem' => $modem];
-                $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
-                foreach ($plan['gateways'] as $family => $change) {
-                    $options["monitor$family"] = $change['monitor'];
+                if ($saved = $device->pendingCreate()) {
+                    $names = array_keys($saved['gateways']);
+                    $saved['modem'] = $modem;
+                    $device->pendingCreate = json_encode(planCreation($device, $saved, [
+                        'inet' => [$names[0], $monitor4],
+                        'inet6' => [$names[1] ?? $name6, $monitor6],
+                    ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
+                } else {
+                    $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
+                    foreach ($plan['gateways'] as $family => $change) {
+                        $options["monitor$family"] = $change['monitor'];
+                    }
+                    $device->pendingOptions = json_encode($options, JSON_THROW_ON_ERROR);
                 }
-                $device->pendingOptions = json_encode($options, JSON_THROW_ON_ERROR);
             } else {
                 $device->deviceEnabled = $args[2];
             }
@@ -479,12 +508,13 @@ function stageSettings(string $action, array $args): void
 function desiredRuntime(): array
 {
     $desired = ['leases' => [], 'monitors' => []];
-    foreach ((new Settings())->devices() as $device) {
+    $settings = new Settings();
+    foreach ($settings->devices() as $device) {
         if ($device->leaseEnabled()) {
             $lease = $device->attachment();
             $desired['leases'][$lease['interface']] = $lease;
         }
-        if ($monitor = ManagedWan::pinnedMonitor($device)) {
+        if ($settings->overlappingGre() && ($monitor = ManagedWan::pinnedMonitor($device))) {
             $desired['monitors'][] = $monitor;
         }
     }
@@ -503,7 +533,7 @@ function changeManagedWans(string $action, array $args, array &$current): array
             if ($action === 'delete-managed') {
                 ManagedWan::change($settings, $device, null, checkOnly: true);
             }
-            unset($remaining['leases'][ManagedWan::assignment(ManagedWan::device($device))]);
+            unset($remaining['leases'][$device->assignment()]);
         }
         if ($remaining['leases'] !== $current['leases']) {
             reconcile($current, $remaining, startObserver: false);
@@ -515,6 +545,9 @@ function changeManagedWans(string $action, array $args, array &$current): array
     try {
         $settings = new Settings();
         $before = $settings->pendingMonitorRoutes();
+        foreach ($current['monitors'] as ['target' => $target, 'device' => $gre]) {
+            $before["$target $gre"] = [$target, '', $gre, true];
+        }
         $enabled = ManagedWan::serviceEnabled();
         $selected = $action === 'delete-managed' ? [$settings->device($args[1])] : $settings->devices();
         foreach ($settings->devices() as $device) {
@@ -522,7 +555,7 @@ function changeManagedWans(string $action, array $args, array &$current): array
         }
 
         foreach ($selected as $device) {
-            $effective = $action === 'apply-managed' ? $enabled && ManagedWan::deviceEnabled($device) : null;
+            $effective = $action === 'apply-managed' ? $enabled && $device->configuredEnabled() : null;
             if ($effective === null) {
                 try {
                     ManagedWan::change($settings, $device, null, checkOnly: true);
@@ -534,6 +567,9 @@ function changeManagedWans(string $action, array $args, array &$current): array
                     $settings->serviceEnabled = '0';
                     fwrite(STDERR, "UniFi 5G WAN paused. " . $error->getMessage() . PHP_EOL);
                 }
+            }
+            if ($effective && ($creation = $device->pendingCreate())) {
+                ManagedWan::materialize($settings, $device, refreshCreation($device, $creation));
             }
             if ($action === 'apply-managed' && $options = $device->pendingOptions()) {
                 ManagedWan::applyOptions($settings, $device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
@@ -571,7 +607,7 @@ function main(array $args): int
         return 0;
     }
     if ($action === 'status' && count($args) === 1) {
-        echo array_filter((new Settings())->devices(), ManagedWan::enabled(...)) ? "Enabled\n" : "Disabled\n";
+        echo array_filter((new Settings())->devices(), static fn ($device) => $device->appliedEnabled()) ? "Enabled\n" : "Disabled\n";
         return running() ? 0 : 1;
     }
     $expected = match ($action) {
@@ -599,6 +635,7 @@ function main(array $args): int
     if ($lock === false || !flock($lock, LOCK_EX)) {
         throw new RuntimeException('Could not lock the plugin configuration');
     }
+    $restoreObserver = running();
     try {
         $current = readRuntime();
         $settings = new Settings();
@@ -637,13 +674,13 @@ function main(array $args): int
         $settings = new Settings();
         if ($action === 'apply-managed') {
             foreach ($settings->devices() as $device) {
-                if (ManagedWan::enabled($device)) {
+                if ($device->appliedEnabled()) {
                     applyManagedWan($device);
                 }
             }
         }
         if ($updateRouting ||
-            ($action === 'activate' && array_filter($settings->devices(), ManagedWan::enabled(...)))) {
+            ($action === 'activate' && array_filter($settings->devices(), static fn ($device) => $device->appliedEnabled()))) {
             reloadFilter();
         }
         $desired = desiredRuntime();
@@ -685,6 +722,15 @@ function main(array $args): int
             echo "OK\n";
         }
         return 0;
+    } catch (Throwable $error) {
+        if ($restoreObserver && is_file(RUNTIME) && !running()) {
+            try {
+                run(SERVICE . ' start');
+            } catch (Throwable $restartError) {
+                fwrite(STDERR, $restartError->getMessage() . PHP_EOL);
+            }
+        }
+        throw $error;
     } finally {
         fclose($lock);
     }
