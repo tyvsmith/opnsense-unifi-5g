@@ -49,6 +49,11 @@ class Settings extends BaseModel
         return json_decode((string) $this->pendingOptions, true) ?: [];
     }
 
+    public function pendingMonitorRoutes(): array
+    {
+        return json_decode((string) $this->pendingMonitorRoutes, true) ?: [];
+    }
+
     public function leaseEnabled(): bool
     {
         return $this->ipv6Enabled() && ManagedWan::enabled();

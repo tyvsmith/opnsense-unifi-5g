@@ -228,11 +228,12 @@ function managedMonitorRoutes(): array
     foreach ((new Gateways())->gatewaysIndexedByName() as $gateway) {
         if ($gateway['interface'] === $interface && !empty($gateway['monitor']) &&
             !empty($gateway['gateway']) && empty($gateway['monitor_noroute'])) {
+            $target = $gateway['monitor'];
             $peer = $gateway['gateway'];
             if (is_linklocal($peer) && !str_contains($peer, '%')) {
                 $peer .= '%' . $gateway['if'];
             }
-            $routes[$gateway['monitor']] = $peer;
+            $routes["$target $peer"] = [$target, $peer];
         }
     }
     return $routes;
@@ -248,7 +249,7 @@ function removeRetiredMonitorRoutes(array $before): void
     $static = get_staticroutes(true);
     $monitors = array_column((new Gateways())->gatewaysIndexedByName(), 'monitor');
     $inUse = array_map('inet_pton', array_filter(array_merge($dns, $monitors), 'is_ipaddr'));
-    foreach ($before as $target => $peer) {
+    foreach ($before as [$target, $peer]) {
         $ipv6 = str_contains($target, ':');
         $family = $ipv6 ? '-inet6' : '-inet';
         if (in_array(inet_pton($target), $inUse, true) ||
@@ -259,7 +260,7 @@ function removeRetiredMonitorRoutes(array $before): void
         $route = shell_exec('/sbin/route -n get ' . $family . ' ' . escapeshellarg($target) . ' 2>/dev/null') ?? '';
         if (preg_match('/^\s*flags:.*\bHOST\b/m', $route) &&
             preg_match('/^\s*gateway:\s+(\S+)/m', $route, $match) && $match[1] === $peer) {
-            mwexecfm('/sbin/route -n delete -host %s %s %s', [$family, $target, $peer]);
+            run(exec_safe('/sbin/route -n delete -host %s %s %s', [$family, $target, $peer]));
         }
     }
 }
@@ -435,6 +436,7 @@ function changeManagedWan(?bool $enabled, array $current, bool $global = false, 
 
     $config->lock();
     try {
+        $before = $managed ? managedMonitorRoutes() : [];
         if ($managed) {
             if ($options) {
                 ManagedWan::applyOptions($options, __NAMESPACE__ . '\\hasHostRoute');
@@ -443,11 +445,20 @@ function changeManagedWan(?bool $enabled, array $current, bool $global = false, 
         } elseif (!$global) {
             throw new InvalidArgumentException('There is no managed 5G WAN.');
         }
-        if ($enabled !== null) {
+        if ($enabled !== null || $before) {
             $settings = new Settings();
-            $settings->serviceEnabled = $serviceEnabled ? '1' : '0';
-            if ($managed) {
-                $settings->deviceEnabled = $deviceEnabled ? '1' : '0';
+            if ($enabled !== null) {
+                $settings->serviceEnabled = $serviceEnabled ? '1' : '0';
+                if ($managed) {
+                    $settings->deviceEnabled = $deviceEnabled ? '1' : '0';
+                }
+            }
+            if ($before) {
+                // Save the old routes in the same commit as the gateway changes so Apply can be retried.
+                $settings->pendingMonitorRoutes = json_encode(
+                    $settings->pendingMonitorRoutes() + $before,
+                    JSON_THROW_ON_ERROR
+                );
             }
             $settings->serializeToConfig();
         }
@@ -522,9 +533,7 @@ function main(array $args): int
                 $config->unlock();
             }
         }
-        $before = $managed && in_array($action, ['apply-managed', 'delete-managed', 'remove'], true)
-            ? managedMonitorRoutes() : [];
-        if ($action === 'remove' && !$managed && !$current) {
+        if ($action === 'remove' && !$managed && !$current && !$settings->pendingMonitorRoutes()) {
             return 0;
         }
         if ($action === 'create') {
@@ -551,7 +560,7 @@ function main(array $args): int
                     $current = [];
                 }
             }
-        } elseif ($action === 'delete-managed' || ($action === 'remove' && $managed)) {
+        } elseif ($managed && in_array($action, ['delete-managed', 'remove'], true)) {
             try {
                 changeManagedWan(null, $current);
             } catch (InvalidArgumentException $error) {
@@ -588,7 +597,11 @@ function main(array $args): int
             reconcile($current, $desired,
                 repair: in_array($action, ['boot', 'activate', 'apply-managed'], true));
         }
-        if ($changed || in_array($action, ['delete-managed', 'remove'], true)) {
+        $before = $settings->pendingMonitorRoutes();
+        $updateRouting = $changed ||
+            (in_array($action, ['delete-managed', 'remove'], true) && ($managed || $current || $before)) ||
+            ($action === 'apply-managed' && $before);
+        if ($updateRouting) {
             // Recompute routing and NAT from the saved native WAN state.
             run('/usr/local/etc/rc.routing_configure');
             if ($before) {
@@ -600,12 +613,15 @@ function main(array $args): int
                 retireLeaseTable($oldTable);
             }
         }
-        if ($action === 'apply-managed') {
+        if ($action === 'apply-managed' || ($updateRouting && $before)) {
             $config = Config::getInstance()->lock();
             try {
                 $settings = new Settings();
-                $settings->pendingApply = '';
-                $settings->pendingOptions = '';
+                if ($action === 'apply-managed') {
+                    $settings->pendingApply = '';
+                    $settings->pendingOptions = '';
+                }
+                $settings->pendingMonitorRoutes = '';
                 $settings->serializeToConfig();
                 $config->save();
             } finally {

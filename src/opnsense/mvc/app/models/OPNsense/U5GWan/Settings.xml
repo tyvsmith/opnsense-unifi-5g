@@ -12,6 +12,7 @@
         <ipv6Enabled type="TextField"/>
         <natEnabled type="TextField"/>
         <pendingOptions type="TextField"/>
+        <pendingMonitorRoutes type="TextField"/>
         <managedGre type="TextField">
             <Mask>/^[a-f0-9-]{36}$/D</Mask>
         </managedGre>
