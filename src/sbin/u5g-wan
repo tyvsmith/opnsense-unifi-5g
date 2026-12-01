@@ -536,9 +536,7 @@ function changeManagedWans(string $action, array $args, array &$current): array
             }
             $gre = ManagedWan::change($settings, $device, $effective);
             if (!$effective) {
-                // A paused overlapping tunnel must release its connected IPv4
-                // route before the remaining WAN can use native monitoring.
-                $offline[] = [$gre, $effective === null || count($settings->devices()) > 1];
+                $offline[] = [$gre, $effective === null];
             }
         }
         $settings->pendingMonitorRoutes = json_encode($before, JSON_THROW_ON_ERROR);
@@ -654,7 +652,8 @@ function main(array $args): int
                 }
             }
         }
-        if ($migrated || $updateRouting) {
+        if ($migrated || $updateRouting ||
+            ($action === 'activate' && array_filter($settings->devices(), ManagedWan::enabled(...)))) {
             reloadFilter();
         }
         $desired = desiredRuntime();

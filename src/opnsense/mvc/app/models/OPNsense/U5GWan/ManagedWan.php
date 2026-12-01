@@ -431,18 +431,17 @@ class ManagedWan
     public static function updateMonitorMode(Settings $settings): void
     {
         $devices = $settings->devices();
-        $active = array_filter($devices, self::enabled(...));
-        $overlap = count($active) > 1;
-        $static = $overlap ? null : array_key_first($active ?: $devices);
+        // Core can configure a GRE from its parent even while the assignment is paused.
+        $overlap = count($devices) > 1;
         $gateways = new Gateways();
         $changed = false;
-        foreach ($devices as $id => $device) {
+        foreach ($devices as $device) {
             $node = $gateways->getNodeByReference('gateway_item.' . $device->managedGateway4);
             if ($node === null) {
                 continue;
             }
-            $pinned = $overlap && isset($active[$id]) ? '1' : '0';
-            $peer = $id === $static ? self::PEER : '';
+            $pinned = $overlap && self::enabled($device) ? '1' : '0';
+            $peer = $overlap ? '' : self::PEER;
             if ((string) $node->monitor_noroute !== $pinned || (string) $node->gateway !== $peer) {
                 $node->monitor_noroute = $pinned;
                 $node->gateway = $peer;
