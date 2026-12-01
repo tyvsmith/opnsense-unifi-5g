@@ -41,13 +41,19 @@ class Settings extends BaseModel
             (string) $this->pendingAllowMultiple : (string) $this->allowMultiple) === '1';
     }
 
+    public function shouldEnable(Device $device): bool
+    {
+        return $this->serviceEnabled() && $device->configuredEnabled();
+    }
+
     public function hasPendingChanges(): bool
     {
         return (string) $this->pendingApply === '1' ||
             (string) $this->pendingServiceEnabled !== '' || (string) $this->pendingAllowMultiple !== '' ||
             $this->pendingMonitorRoutes() !== [] ||
-            array_filter($this->devices(), static fn (Device $device) =>
-                $device->pendingEnabled !== '' || $device->pendingCreate() || $device->pendingOptions()
+            array_filter($this->devices(), fn (Device $device) =>
+                $device->pendingEnabled !== '' || $device->pendingOptions() ||
+                    ($device->pendingCreate() && $this->shouldEnable($device))
             ) !== [];
     }
 

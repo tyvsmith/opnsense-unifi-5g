@@ -39,7 +39,7 @@ class ServiceController extends ApiControllerBase
                 'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
                 'draft' => $draft,
                 'gateways' => [],
-                'status' => $creation ? gettext('Apply required') : gettext('Disabled'),
+                'status' => $creation && $settings->shouldEnable($saved) ? gettext('Apply required') : gettext('Disabled'),
             ];
             foreach ([4, 6] as $family) {
                 $gateway = $saved->gateway($family, $gateways);

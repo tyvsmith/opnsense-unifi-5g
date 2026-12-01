@@ -52,6 +52,10 @@ expect(ManagedWan::monitorSelection('8.8.8.8', '') === [
     'monitor' => '8.8.8.8', 'automatic' => false,
 ], 'Keep existing addresses with unknown provenance explicit');
 expect(in_array('1.1.1.1', ManagedWan::publicMonitors()[4], true), 'Expose the IPv4 pool to the picker');
+expect(ManagedWan::monitor(4, 'auto', [], $occupied, '208.67.222.222') === '208.67.222.222',
+    'Keep an available automatic selection');
+expect(ManagedWan::monitor(4, 'auto', ['208.67.222.222'], $occupied, '208.67.222.222') === '1.1.1.1',
+    'Replace an automatic selection claimed before Apply');
 expect(
     ManagedWan::monitor(4, 'auto', ['1.1.1.1'], $occupied) === '208.67.222.222',
     'Skip DNS and host routes and use a candidate beyond the OPNsense list'

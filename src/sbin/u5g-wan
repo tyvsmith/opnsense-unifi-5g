@@ -262,28 +262,14 @@ function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string
     }
 }
 
-function planCreation(Device $device, array $saved, array $monitors, bool $ipv6, bool $nat): array
+function planCreation(Device $device, array $saved, array $monitors, bool $ipv6, bool $nat, bool $applying = false): array
 {
     $modem = $saved['modem'];
-    $keepAutomatic = [];
-    foreach ($saved['gateways'] as $gateway) {
-        $family = $gateway['family'];
-        if ($monitors[$family] === 'auto' && !empty($gateway['automatic'])) {
-            $monitors[$family] = $gateway['monitor'];
-            $keepAutomatic[$family] = true;
-        }
-    }
-    $plan = ManagedWan::proposal(
+    return ManagedWan::proposal(
         $modem, modemParent($modem), $ipv6, $nat,
         preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? '')),
-        $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id
+        $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id, $applying
     );
-    foreach ($plan['gateways'] as $name => $gateway) {
-        if (isset($keepAutomatic[$gateway['family']])) {
-            $plan['gateways'][$name]['automatic'] = true;
-        }
-    }
-    return $plan;
 }
 
 function refreshCreation(Device $device, array $saved): array
@@ -292,7 +278,7 @@ function refreshCreation(Device $device, array $saved): array
     foreach ($saved['gateways'] as $gateway) {
         $monitors[$gateway['family']] = !empty($gateway['automatic']) ? 'auto' : $gateway['monitor'];
     }
-    return planCreation($device, $saved, $monitors, $saved['ipv6'], $saved['nat']);
+    return planCreation($device, $saved, $monitors, $saved['ipv6'], $saved['nat'], applying: true);
 }
 
 function hasHostRoute(string $address): bool
@@ -417,67 +403,18 @@ function reloadFilter(): void
 
 function diagnostics(Device $settings): array
 {
-    $gateways = (new Gateways())->gatewaysIndexedByName(true);
     $device = $settings->greInterface();
-    if (!preg_match('/^gre[0-9]+$/D', $device)) {
-        return ['available' => false];
-    }
-
-    $details = legacy_interfaces_details($device)[$device] ?? [];
-    $enabled = $settings->leaseEnabled();
-    $observer = $enabled && running();
-    $address = '';
-    $lifetime = null;
-    if ($observer && !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
-        $suffix = pack('NN', 0, (int) $settings->iaid);
-        foreach ($details['ipv6'] ?? [] as $candidate) {
-            if ($candidate['subnetbits'] === 64 && empty($candidate['tentative']) && empty($candidate['deprecated']) &&
-                empty($candidate['detached']) && preg_match('/^[23]/', $candidate['ipaddr']) &&
-                filter_var($candidate['ipaddr'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE) &&
-                substr(inet_pton($candidate['ipaddr']), -8) === $suffix &&
-                ctype_digit((string) $candidate['vltime']) && (int) $candidate['vltime'] > ($lifetime ?? 0)) {
-                $address = $candidate['ipaddr'];
-                $lifetime = (int) $candidate['vltime'];
-            }
-        }
-    }
+    $details = $device === '' ? [] : (legacy_interfaces_details($device)[$device] ?? []);
     $alias = $settings->leaseTable();
-    $aliasReady = null;
-    if ($address !== '' && $alias !== '') {
+    $aliasReady = false;
+    // The observer publishes the active address only when it is ready for NAT.
+    if ($alias !== '' && $settings->leaseEnabled() && running()) {
         exec('/sbin/pfctl -t ' . escapeshellarg($alias) . ' -T show 2>/dev/null', $entries, $code);
-        $entry = trim($entries[0] ?? '');
-        $aliasReady = $code === 0 && count($entries) === 1 &&
-            in_array($entry, [$address, "$address/128"], true);
-    }
-
-    $status = return_gateways_status();
-    $monitors = [];
-    foreach ($gateways as $name => $gateway) {
-        if (($gateway['if'] ?? '') === $device && empty($gateway['virtual'])) {
-            $monitors[] = [
-                'name' => $name,
-                'status' => match (true) {
-                    !empty($gateway['disabled']) => gettext('Disabled'),
-                    !empty($gateway['monitor_disable']) => gettext('Monitoring disabled'),
-                    default => match ($status[$name]['status'] ?? '') {
-                        'none' => gettext('Online'),
-                        'down' => gettext('Offline'),
-                        'force_down' => gettext('Offline (forced)'),
-                        'delay' => gettext('High latency'),
-                        'loss' => gettext('Packet loss'),
-                        'delay+loss' => gettext('High latency and packet loss'),
-                        default => gettext('Pending'),
-                    },
-                },
-                'loss' => $status[$name]['loss'] ?? '',
-            ];
-        }
+        $aliasReady = $code === 0 && count($entries) === 1;
     }
     return [
-        'available' => true, 'device' => $device,
         'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
-        'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
-        'aliasReady' => $aliasReady, 'gateways' => $monitors,
+        'aliasReady' => $aliasReady,
     ];
 }
 
@@ -505,20 +442,11 @@ function stageSettings(string $action, array $args): void
                         'inet' => $monitor4, 'inet6' => $monitor6,
                     ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
                 } else {
-                    $previous = $device->pendingOptions();
-                    foreach ([4, 6] as $family) {
-                        if ($options["monitor$family"] === 'auto' && !empty($previous["automaticMonitor$family"])) {
-                            $options["monitor$family"] = $previous["monitor$family"];
-                            $options["automaticMonitor$family"] = true;
-                        }
-                    }
                     $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
-                    foreach ([4, 6] as $family) {
-                        unset($options["monitor$family"], $options["automaticMonitor$family"]);
-                        if (isset($plan['gateways'][$family])) {
-                            $options["monitor$family"] = $plan['gateways'][$family]['monitor'];
-                            $options["automaticMonitor$family"] = $plan['gateways'][$family]['automatic'];
-                        }
+                    unset($options['monitor4'], $options['monitor6']);
+                    foreach ($plan['gateways'] as $family => $change) {
+                        $options["monitor$family"] = $change['monitor'];
+                        $options["automaticMonitor$family"] = $change['automatic'];
                     }
                     $changed = $plan['endpoint'] || $plan['gateways'] ||
                         $options['ipv6'] !== $device->ipv6Enabled() || $options['nat'] !== $device->natEnabled();
@@ -591,7 +519,7 @@ function changeManagedWans(string $action, array $args, array &$current): array
         }
 
         foreach ($selected as $device) {
-            $effective = $action === 'apply-managed' ? $enabled && $device->configuredEnabled() : null;
+            $effective = $action === 'apply-managed' ? $settings->shouldEnable($device) : null;
             if ($effective === null) {
                 try {
                     ManagedWan::change($settings, $device, null, checkOnly: true);

@@ -98,10 +98,14 @@ class ManagedWan
         return sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]);
     }
 
-    public static function monitor(int $family, string $override, array $reserved, callable $hasHostRoute): string
-    {
+    public static function monitor(
+        int $family, string $override, array $reserved, callable $hasHostRoute, string $preferred = ''
+    ): string {
         $candidates = $override === 'auto' ? self::MONITORS[$family] : [$override];
         shuffle($candidates);
+        if ($override === 'auto' && in_array($preferred, $candidates, true)) {
+            $candidates = array_merge([$preferred], array_diff($candidates, [$preferred]));
+        }
         $flag = $family === 4 ? FILTER_FLAG_IPV4 : FILTER_FLAG_IPV6;
         if ($override !== 'auto' && (!filter_var($override, FILTER_VALIDATE_IP, $flag | FILTER_FLAG_GLOBAL_RANGE) ||
             ($family === 4 && (int) explode('.', $override)[0] >= 224) ||
@@ -155,14 +159,14 @@ class ManagedWan
 
     public static function gatewayPlan(
         string $description, bool $ipv6, array $monitors,
-        array $existing, array $reserved, callable $hasHostRoute
+        array $existing, array $reserved, callable $hasHostRoute, array $preferred = []
     ): array {
         $result = [];
         foreach ($ipv6 ? ['inet' => 4, 'inet6' => 6] : ['inet' => 4] as $family => $version) {
             $name = self::gatewayName($description, $version, $existing);
             $result[$name] = [
                 'family' => $family,
-                'monitor' => self::monitor($version, $monitors[$family], $reserved, $hasHostRoute),
+                'monitor' => self::monitor($version, $monitors[$family], $reserved, $hasHostRoute, $preferred[$family] ?? ''),
             ];
             if ($monitors[$family] === 'auto') {
                 $result[$name]['automatic'] = true;
@@ -182,11 +186,12 @@ class ManagedWan
 
     public static function proposal(
         string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
-        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null
+        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null, bool $applying = false
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
-        $managed = array_diff_key($settings->devices(), $editing === null ? [] : [$editing => true]);
+        $savedDevices = $settings->devices();
+        $managed = array_diff_key($savedDevices, $editing === null ? [] : [$editing => true]);
         $staged = array_filter(array_map(static fn (Device $device) => $device->pendingCreate(), $managed));
         if (count($managed) >= ($settings->multiple() ? 2 : 1)) {
             throw new InvalidArgumentException('The configured limit for UniFi 5G devices has been reached.');
@@ -216,10 +221,16 @@ class ManagedWan
             throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.');
         }
         $existing = (new Gateways())->gatewaysIndexedByName(true, true, true);
-        $reserved = self::reservedMonitors($config, $existing);
+        $reserved = self::reservedMonitors($config, $existing, $managed, $applying);
         foreach ($staged as $other) {
             $existing += $other['gateways'];
-            $reserved = array_merge($reserved, array_column($other['gateways'], 'monitor'));
+        }
+        $preferred = [];
+        $previous = $savedDevices[$editing] ?? null;
+        foreach ($previous?->pendingCreate()['gateways'] ?? [] as $gateway) {
+            if (!empty($gateway['automatic'])) {
+                $preferred[$gateway['family']] = $gateway['monitor'];
+            }
         }
         return $plan + [
             'modem' => $modem,
@@ -227,14 +238,28 @@ class ManagedWan
             'description' => $description,
             'ipv6' => $ipv6,
             'gateways' => self::gatewayPlan(
-                $description, $ipv6, $monitors, $existing, $reserved, $hasHostRoute
+                $description, $ipv6, $monitors, $existing, $reserved, $hasHostRoute, $preferred
             ),
         ];
     }
 
-    private static function reservedMonitors(\SimpleXMLElement $config, array $gateways): array
-    {
+    private static function reservedMonitors(
+        \SimpleXMLElement $config, array $gateways, array $siblings, bool $applying
+    ): array {
         $reserved = array_column($gateways, 'monitor');
+        foreach ($siblings as $device) {
+            foreach ($device->pendingCreate()['gateways'] ?? [] as $gateway) {
+                if (!$applying || empty($gateway['automatic'])) {
+                    $reserved[] = $gateway['monitor'];
+                }
+            }
+            $draft = $device->pendingOptions();
+            foreach ([4, 6] as $family) {
+                if (isset($draft["monitor$family"]) && (!$applying || empty($draft["automaticMonitor$family"]))) {
+                    $reserved[] = $draft["monitor$family"];
+                }
+            }
+        }
         foreach ($config->system->dnsserver as $server) {
             $reserved[] = (string) $server;
         }
@@ -255,7 +280,7 @@ class ManagedWan
         return $reserved;
     }
 
-    public static function editPlan(Device $device, array $options, callable $hasHostRoute): array
+    public static function editPlan(Device $device, array $options, callable $hasHostRoute, bool $applying = false): array
     {
         $settings = $device;
         $config = Config::getInstance()->object();
@@ -286,7 +311,13 @@ class ManagedWan
 
         $model = new Gateways();
         $names = $model->gatewaysIndexedByName(true, true, true);
-        $reserved = self::reservedMonitors($config, $names);
+        $siblings = array_diff_key((new Settings())->devices(), [$device->id => true]);
+        $draft = $device->pendingOptions();
+        $otherGateways = $names;
+        foreach ([4, 6] as $family) {
+            unset($otherGateways[(string) ($device->gateway($family, $model)?->name ?? '')]);
+        }
+        $reserved = self::reservedMonitors($config, $otherGateways, $siblings, $applying);
         $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
             if ($family === 6 && !$options['ipv6']) {
@@ -305,11 +336,22 @@ class ManagedWan
             $saved = (string) ($item?->monitor ?? '');
             $current = self::monitorSelection($saved, $settings->{"automaticMonitor$family"});
             $automatic = $target === 'auto' || !empty($options["automaticMonitor$family"]);
-            if ($target === 'auto' && $current['automatic']) {
-                $target = $saved;
+            if ($automatic) {
+                $preferred = match (true) {
+                    $target !== 'auto' => $target,
+                    $current['automatic'] => $saved,
+                    !empty($draft["automaticMonitor$family"]) => $draft["monitor$family"],
+                    default => '',
+                };
+                $monitor = self::monitor(
+                    $family, 'auto', $reserved,
+                    static fn (string $address): bool => $address !== $current['monitor'] && $hasHostRoute($address),
+                    $preferred
+                );
+            } else {
+                $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
+                    self::monitor($family, $target, $reserved, $hasHostRoute);
             }
-            $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
-                self::monitor($family, $target, $reserved, $hasHostRoute);
             if ($monitor === $saved && $automatic === $current['automatic']) {
                 continue;
             }
@@ -327,7 +369,7 @@ class ManagedWan
 
     public static function applyOptions(Settings $model, Device $device, array $options, callable $hasHostRoute): void
     {
-        $plan = self::editPlan($device, $options, $hasHostRoute);
+        $plan = self::editPlan($device, $options, $hasHostRoute, applying: true);
         $config = Config::getInstance()->object();
         $settings = $device;
         $interface = $plan['interface'];
