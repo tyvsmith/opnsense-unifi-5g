@@ -7,6 +7,7 @@ $(function () {
     const page = $('#u5g-settings');
     const status = $('#u5g-result');
     const modalError = $('#u5g-dialog-error');
+    const misconfigured = $('#u5g-dialog-misconfigured');
     const save = $('#btn_u5g-device-dialog_save');
     const advanced = $('#show_advanced_u5g-device-dialog');
     let settings = {};
@@ -47,7 +48,9 @@ $(function () {
             element.find('.u5g-select').prop('checked', row.id === selected);
             element.find('.u5g-wan').text(row.wan);
             element.find('.u5g-address').text(row.modem);
-            element.find('.u5g-status').text(row.status);
+            element.find('.u5g-status').text(row.status).attr('title', row.statusDetail)
+                .toggleClass('text-danger', row.misconfigured);
+            element.find('.u5g-repair').toggleClass('hidden', !row.misconfigured);
             element.find('.u5g-enabled').attr('aria-checked', String(row.enabled))
                 .attr('title', page.data(row.enabled ? 'enabled' : 'disabled')).find('i')
                 .toggleClass('fa-check-square-o', row.enabled).toggleClass('fa-square-o text-muted', !row.enabled);
@@ -216,6 +219,9 @@ $(function () {
     function openDevice(row) {
         editing = row;
         const edit = Boolean(row);
+        const label = page.data(row?.repairOnSave ? 'save-repair' : 'save');
+        save.contents().filter((_, node) => node.nodeType === Node.TEXT_NODE).first()
+            .replaceWith(document.createTextNode(label + ' '));
         form[0].reset();
         field('modem').typeahead('hide').val(row?.modem || '');
         suggestions = [];
@@ -231,6 +237,11 @@ $(function () {
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
         [4, 6].forEach(family => loadMonitor(family, row?.gateways[family]));
         $('#u5g-locked').toggleClass('hidden', !edit);
+        const problem = row?.statusDetail || '';
+        misconfigured.find('.u5g-problem').text(problem);
+        misconfigured.find('.u5g-save-repair-help').toggleClass('hidden', !row?.repairOnSave);
+        misconfigured.find('.u5g-apply-help').toggleClass('hidden', Boolean(row?.repairOnSave));
+        misconfigured.toggleClass('hidden', !problem);
         notify(modalError, '');
         clearFormValidation(form.attr('id'));
         dialog.find('.modal-title').text(page.data(edit ? 'edit-title' : 'add-title'));
@@ -344,6 +355,15 @@ $(function () {
             run('setEnabled', {id, enabled: row.enabled ? '0' : '1'});
         }
     });
+    deviceRows.on('click', '.u5g-repair', function () {
+        const id = $(this).closest('tr').attr('data-id');
+        const row = settings.rows.find(device => device.id === id);
+        if (!row.modem) {
+            openDevice(row);
+            return;
+        }
+        run('repair', {id});
+    });
     deviceRows.on('change', '.u5g-select', function () {
         deviceRows.find('.u5g-select').not(this).prop('checked', false);
         controls();
@@ -383,7 +403,7 @@ $(function () {
     });
     dialog.on('shown.bs.modal', function () { field('modem').focus(); });
     dialog.on('hide.bs.modal', function () { field('modem').typeahead('hide'); });
-    dialog.find('.modal-body').prepend(modalError, $('#u5g-nat-error'), $('#u5g-locked'));
+    dialog.find('.modal-body').prepend(modalError, misconfigured, $('#u5g-nat-error'), $('#u5g-locked'));
     load();
 });
 </script>
@@ -400,6 +420,8 @@ $(function () {
      data-failed="{{ lang._('Could not apply the 5G WAN settings.') }}"
      data-add-title="{{ lang._('Add device') }}"
      data-edit-title="{{ lang._('Edit device') }}"
+     data-save="{{ lang._('Save') }}"
+     data-save-repair="{{ lang._('Save and Repair') }}"
      data-delete-title="{{ lang._('Delete device') }}"
      data-delete-message="{{ lang._('Delete this device and its managed interface, gateways, and NAT rules?') }}"
      data-cancel="{{ lang._('Cancel') }}"
@@ -501,6 +523,10 @@ $(function () {
                     title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
                 <span class="fa fa-fw fa-pencil" aria-hidden="true"></span>
             </button>
+            <button type="button" class="btn btn-xs btn-default bootgrid-tooltip u5g-repair hidden"
+                    title="{{ lang._('Repair misconfiguration') }}" aria-label="{{ lang._('Repair misconfiguration') }}">
+                <span class="fa fa-fw fa-wrench" aria-hidden="true"></span>
+            </button>
             <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-delete u5g-delete"
                     title="{{ lang._('Delete device') }}" aria-label="{{ lang._('Delete device') }}">
                 <span class="fa fa-fw fa-trash-o" aria-hidden="true"></span>
@@ -516,6 +542,14 @@ $(function () {
     {{ lang._('The interface name is fixed after creation.') }}
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
+<div id="u5g-dialog-misconfigured" class="alert alert-danger hidden" role="alert">
+    <strong>{{ lang._('Misconfigured') }}</strong>
+    <p>
+        <span class="u5g-problem"></span>
+        <span class="u5g-save-repair-help">{{ lang._('Click Save and Repair, then Apply.') }}</span>
+        <span class="u5g-apply-help">{{ lang._('Close this dialog, then click Apply.') }}</span>
+    </p>
+</div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
 <div id="u5g-tunnel-warning" class="text-warning">
     <small>{{ lang._('The modem defines the addresses needed, using incorrect ones will result in no connection.') }}</small>

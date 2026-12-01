@@ -27,21 +27,40 @@ class ServiceController extends ApiControllerBase
             $draft = $saved->pendingOptions();
             $tunnel = ManagedWan::tunnel($saved);
             $creation = $saved->pendingCreate();
+            $repair = $saved->repairData();
+            $problem = ManagedWan::configurationProblem($saved, $draft['ipv6'] ?? null);
+            $repairOnSave = $problem !== null || !empty($draft['repair']);
+            $blocked = $problem !== null && empty($draft['repair']) && $settings->shouldEnable($saved);
+            $runtime = $diagnostics[$id] ?? [];
+            if ($problem === null && $saved->appliedEnabled() && isset($runtime['configured']) && !$runtime['configured']) {
+                $problem = gettext('The GRE tunnel is inactive.');
+            }
+            $pending = !$blocked && ($settings->hasPendingDeviceChanges($saved) ||
+                ((string) $settings->pendingServiceEnabled !== '' && $saved->configuredEnabled()));
+            $misconfigured = $problem !== null && !$pending;
             $device = $saved->greInterface();
             $assignment = $saved->assignment();
             $gateways = new Gateways();
             $row = [
                 'id' => $id,
-                'wan' => $creation['description'] ?? (string) ($config->interfaces->{$assignment}->descr ?? $device),
-                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
+                'wan' => $creation['description'] ??
+                    (string) ($config->interfaces->{$assignment}->descr ?? $repair['description'] ?? $device),
+                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? $repair['modem'] ?? '',
                 'enabled' => $saved->configuredEnabled(),
                 'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
                 'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
                 'inner' => $creation['inner'] ?? $draft['inner'] ??
-                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ManagedWan::DEFAULT_INNER),
+                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ($repair['inner'] ?? ManagedWan::DEFAULT_INNER)),
                 'draft' => $draft,
                 'gateways' => [],
-                'status' => $creation && $settings->shouldEnable($saved) ? gettext('Apply required') : gettext('Disabled'),
+                'misconfigured' => $misconfigured,
+                'repairOnSave' => $repairOnSave,
+                'status' => match (true) {
+                    $pending => gettext('Changes pending'),
+                    $misconfigured => gettext('Misconfigured - repair needed'),
+                    default => gettext('Configured'),
+                },
+                'statusDetail' => $problem ?? '',
             ];
             foreach ([4, 6] as $family) {
                 $gateway = $saved->gateway($family, $gateways);
@@ -54,6 +73,11 @@ class ServiceController extends ApiControllerBase
                     $row['gateways'][$family] = ManagedWan::monitorSelection(
                         (string) $gateway->monitor, $saved->{"automaticMonitor$family"}
                     ) + ['name' => (string) $gateway->name];
+                } elseif (isset($repair['gateways'][$family])) {
+                    $fallback = $repair['gateways'][$family];
+                    $row['gateways'][$family] = ManagedWan::monitorSelection(
+                        $fallback['monitor'], $saved->{"automaticMonitor$family"}
+                    ) + ['name' => $fallback['name']];
                 }
             }
             foreach ($creation['gateways'] ?? [] as $name => $gateway) {
@@ -61,14 +85,6 @@ class ServiceController extends ApiControllerBase
                 $row['gateways'][$family] = ManagedWan::monitorSelection(
                     $gateway['monitor'], !empty($gateway['automatic']) ? $gateway['monitor'] : ''
                 ) + ['name' => $name];
-            }
-            if ($saved->appliedEnabled()) {
-                $status = $diagnostics[$id] ?? [];
-                $row['status'] = match (true) {
-                    empty($status['configured']) => gettext('Apply required'),
-                    $saved->ipv6Enabled() && empty($status['aliasReady']) => gettext('Waiting for IPv6'),
-                    default => gettext('Configured'),
-                };
             }
             $rows[] = $row;
         }
@@ -186,6 +202,13 @@ class ServiceController extends ApiControllerBase
         $id = $this->deviceId();
         return $this->request->isPost() && $id !== null ?
             $this->applyManaged("u5gwan delete-managed $id") : ['status' => 'failed'];
+    }
+
+    public function repairAction(): array
+    {
+        $id = $this->deviceId();
+        return $this->request->isPost() && $id !== null ?
+            $this->applyManaged("u5gwan repair $id") : ['status' => 'failed'];
     }
 
     private function error(string $field, string $message): array

@@ -3,6 +3,7 @@
 namespace OPNsense\U5GWan;
 
 use OPNsense\Base\FieldTypes\BaseField;
+use OPNsense\Core\Config;
 use OPNsense\Routing\Gateways;
 
 final class Device
@@ -30,7 +31,11 @@ final class Device
 
     public function assignment(): ?string
     {
-        return ManagedWan::assignment($this->greInterface());
+        $gre = $this->greInterface();
+        $interface = ManagedWan::assignment($gre);
+        $saved = $this->repairData();
+        return ($saved['device'] ?? $gre) === $gre && ($saved['interface'] ?? $interface) === $interface ?
+            $interface : null;
     }
 
     public function configuredEnabled(bool $includePending = true): bool
@@ -41,13 +46,20 @@ final class Device
 
     public function appliedEnabled(): bool
     {
-        return ManagedWan::enabledAssignment($this->greInterface()) !== null;
+        $interface = $this->assignment();
+        return $interface !== null && isset(Config::getInstance()->object()->interfaces->$interface->enable);
     }
 
     public function gateway(int $family, ?Gateways $gateways = null): ?BaseField
     {
         $id = $family === 4 ? $this->managedGateway4 : $this->managedGateway;
         return $id === '' ? null : ($gateways ?? new Gateways())->getNodeByReference("gateway_item.$id");
+    }
+
+    public static function gatewayMatches(?BaseField $gateway, int $family, ?string $interface): bool
+    {
+        return $gateway !== null && $interface !== null && (string) $gateway->interface === $interface &&
+            (string) $gateway->ipprotocol === ($family === 4 ? 'inet' : 'inet6');
     }
 
     public function pendingCreate(): array
@@ -79,6 +91,11 @@ final class Device
     public function pendingOptions(): array
     {
         return json_decode((string) $this->pendingOptions, true) ?: [];
+    }
+
+    public function repairData(): array
+    {
+        return json_decode($this->repairData, true) ?: [];
     }
 
     public function leaseEnabled(): bool

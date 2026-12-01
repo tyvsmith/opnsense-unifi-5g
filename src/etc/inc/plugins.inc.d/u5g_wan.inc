@@ -15,8 +15,12 @@ function u5g_wan_firewall(Plugin $fw): void
 
 function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
 {
+    if (!$settings->appliedEnabled()) {
+        return;
+    }
+    $interface = $settings->assignment();
     $tunnel = ManagedWan::tunnel($settings);
-    if ($tunnel && ManagedWan::enabledAssignment($tunnel['greif']) !== null) {
+    if ($tunnel) {
         $parent = $tunnel['if'];
         $local = $tunnel['ipaddr'] ?: get_interface_ip($parent);
         if ($parent !== '' && is_ipaddrv4($local) && is_ipaddrv4($tunnel['remote-addr'])) {
@@ -32,11 +36,6 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
                 'descr' => 'UniFi 5G Max GRE endpoint',
             ]);
         }
-    }
-
-    $interface = ManagedWan::enabledAssignment($tunnel['greif'] ?? '');
-    if ($interface === null) {
-        return;
     }
 
     if ($overlap && ($monitor = ManagedWan::pinnedMonitor($settings))) {
