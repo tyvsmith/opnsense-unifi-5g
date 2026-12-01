@@ -23,12 +23,12 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
 
     $settings = new \OPNsense\U5GWan\Settings();
     $interface = \OPNsense\U5GWan\ManagedWan::enabledAssignment($tunnel['greif'] ?? '');
-    if ($interface === null || $settings->usesSavedNat()) {
+    if ($interface === null) {
         return;
     }
 
     $table = $settings->ipv6Enabled() ? $settings->leaseTable() : '';
-    if ($table !== '') {
+    if ($table !== '' && (string) $settings->managedAlias === '') {
         $fw->registerTable($table, true);
     }
     if (!$settings->natEnabled()) {
@@ -44,10 +44,10 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
         'descr' => 'UniFi 5G Max Source NAT',
     ];
     // Match after saved rules (50/100) and before native automatic rules (200).
-    if ($mode === 'advanced') {
+    if ($mode === 'advanced' && (string) $settings->managedNat4 === '') {
         $fw->registerSourceNatRule(150, $rule + ['ipprotocol' => 'inet']);
     }
-    if ($table !== '' && in_array($mode, ['advanced', 'hybrid'], true)) {
+    if ($table !== '' && (string) $settings->managedNat6 === '' && in_array($mode, ['advanced', 'hybrid'], true)) {
         $fw->registerSourceNatRule(150, $rule + [
             'ipprotocol' => 'inet6',
             'target' => "<$table>",

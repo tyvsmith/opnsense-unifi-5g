@@ -79,6 +79,9 @@ prefix with Router Advertisements. The modem provides a single WAN address
 
 Upgrades replace the old saved Source NAT rules and lease alias when they
 match the original plugin configuration and the alias has no other references.
+Compare the order of any overlapping rules before upgrading. Remaining saved
+rules take precedence over the new generated rules, even if they followed the
+old plugin rules in the Source NAT grid.
 If the upgrade reports a conflict, it keeps the saved objects active. Resolve
 the reported conflict before retrying the package install.
 
