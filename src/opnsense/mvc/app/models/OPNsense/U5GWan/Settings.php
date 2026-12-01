@@ -27,9 +27,34 @@ class Settings extends BaseModel
         return new Device((string) $node->getAttribute('uuid'), $node);
     }
 
-    public function multiple(): bool
+    public function serviceEnabled(bool $includePending = true): bool
     {
-        return (string) $this->allowMultiple === '1';
+        $enabled = $includePending && (string) $this->pendingServiceEnabled !== '' ?
+            (string) $this->pendingServiceEnabled : (string) $this->serviceEnabled;
+        return $enabled !== '' ? $enabled === '1' :
+            array_filter($this->devices(), static fn (Device $device) => $device->managedGre !== '') !== [];
+    }
+
+    public function multiple(bool $includePending = true): bool
+    {
+        return ($includePending && (string) $this->pendingAllowMultiple !== '' ?
+            (string) $this->pendingAllowMultiple : (string) $this->allowMultiple) === '1';
+    }
+
+    public function shouldEnable(Device $device): bool
+    {
+        return $this->serviceEnabled() && $device->configuredEnabled();
+    }
+
+    public function hasPendingChanges(): bool
+    {
+        return (string) $this->pendingApply === '1' ||
+            (string) $this->pendingServiceEnabled !== '' || (string) $this->pendingAllowMultiple !== '' ||
+            $this->pendingMonitorRoutes() !== [] ||
+            array_filter($this->devices(), fn (Device $device) =>
+                $device->pendingEnabled !== '' || $device->pendingOptions() ||
+                    ($device->pendingCreate() && $this->shouldEnable($device))
+            ) !== [];
     }
 
     public function overlappingGre(): bool

@@ -12,6 +12,7 @@ SETTINGS = pathlib.Path("/usr/local/etc/u5g-wan.json")
 PF = "/sbin/pfctl"
 PLUGIN = "/usr/local/sbin/pluginctl"
 CONFIG = "/usr/local/sbin/configctl"
+IFCTL = "/usr/local/sbin/ifctl"
 GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
 
 
@@ -19,27 +20,32 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=25).strip()
 
 
-def active_address(output):
-    addresses = set()
+def active_address(output, iaid):
+    selected = None
+    lifetime = 0
     for line in output.splitlines():
         fields = line.split()
-        if fields[:1] != ["inet6"] or fields[2:4] != ["prefixlen", "128"]:
+        if fields[:1] != ["inet6"] or fields[2:4] != ["prefixlen", "64"] or "vltime" not in fields:
             continue
         if {"tentative", "duplicated", "deprecated", "detached"}.intersection(fields):
             continue
         address = ipaddress.IPv6Address(fields[1])
-        if address in GLOBAL_UNICAST and address.is_global and not address.scope_id:
-            addresses.add(str(address))
-    return next(iter(addresses)) if len(addresses) == 1 else None
+        remaining = fields[fields.index("vltime") + 1]
+        if (address in GLOBAL_UNICAST and address.is_global and not address.scope_id
+                and int(address) & ((1 << 64) - 1) == iaid and remaining.isdecimal()
+                and int(remaining) > lifetime):
+            # Match OPNsense's primary address selection during renumbering.
+            selected, lifetime = str(address), int(remaining)
+    return selected
 
 
-def poll_address(device, command=run):
+def poll_address(device, iaid, command=run):
     output = command("/sbin/ifconfig", "-L", device)
     if any(line.strip().startswith("nd6 options=") and "IFDISABLED" in line for line in output.splitlines()):
         # Core can disable IPv6 while rebuilding an IPv4 GRE after a parent reconfigure.
         command("/sbin/ifconfig", device, "inet6", "-ifdisabled", "auto_linklocal")
         return None  # Recheck address usability after duplicate address detection.
-    return active_address(output)
+    return active_address(output, iaid)
 
 
 def monitor_source(gateway, command):
@@ -56,6 +62,13 @@ def monitor_source(gateway, command):
 def refresh_policy(gateway, command):
     if command(CONFIG, "u5gwan", "refresh", gateway) != "OK":
         raise RuntimeError(f"Gateway policy refresh failed for {gateway}")
+
+
+def restore_router(device, peer, command=run):
+    if command(IFCTL, "-6ri", device) == peer:
+        return False
+    command(IFCTL, "-6rdi", device, "-a", peer)
+    return True
 
 
 class MonitorRetry:
@@ -100,6 +113,10 @@ def sync(settings, address, command=run, retry=None):
     if published:
         command(*table, "flush")
     if address is None:
+        # Let the native watcher see measured loss. A stopped monitor can leave
+        # the previous gateway state cached until its next measured transition.
+        if retry is not None:
+            return
         if source is not None:
             command(PLUGIN, "-s", "dpinger", "stop", gateway)
         if published or source is not None:
@@ -178,9 +195,13 @@ def main():
 
 def sync_lease(attachment, retry):
     try:
-        address = poll_address(attachment["device"])
+        address = poll_address(attachment["device"], attachment["iaid"])
     except subprocess.CalledProcessError:
         address = None
+    else:
+        # Native interface reset clears ifctl data, including the GRE peer.
+        if restore_router(attachment["device"], attachment["peer"]):
+            refresh_policy(attachment["gateway"], run)
     sync(attachment, address, retry=retry)
 
 

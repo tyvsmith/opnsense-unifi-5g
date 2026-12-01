@@ -34,11 +34,15 @@ package and run `sha256sum -c SHA256SUMS`.
 IPv6 and Source NAT are enabled by default. For plugin-managed IPv6 Source NAT,
 choose **Hybrid** or **Manual** under **Firewall → NAT → Source NAT**. For
 IPv4-only service, turn off IPv6 in the device’s **advanced mode** settings.
-The modem supplies one IPv6 WAN address and no delegated prefix. LAN clients
-need their own IPv6 addressing and a default route.
+IPv6 requires the modem to delegate a /64 over DHCPv6. The plugin uses it to
+create a WAN address. LAN clients need their own IPv6 addressing and a default
+route.
 
 The plugin picks a public monitor target for each gateway. If you override a
 target in advanced mode, give each gateway a dedicated address.
+
+If your modem uses a different GRE IPv4 pair, select **Manual Override** in
+advanced mode and enter the two tunnel addresses in the same /31.
 
 ### Two modems (experimental)
 

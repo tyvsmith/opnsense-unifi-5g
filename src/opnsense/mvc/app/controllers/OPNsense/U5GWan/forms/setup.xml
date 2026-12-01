@@ -10,14 +10,14 @@
         <label>Interface name</label>
         <type>text</type>
         <hint>WAN_U5G</hint>
-        <help>Leave blank to use WAN_U5G or the next available numbered name.</help>
+        <help>Gateways use this name with _V4 and _V6 suffixes. Leave blank to use WAN_U5G or the next available numbered name.</help>
         <advanced>true</advanced>
     </field>
     <field>
         <id>u5g-ipv6</id>
         <label>IPv6</label>
         <type>checkbox</type>
-        <help>Request a single WAN IPv6 address from the modem over GRE.</help>
+        <help>Request a delegated IPv6 prefix from the modem over GRE.</help>
         <advanced>true</advanced>
     </field>
     <field>
@@ -28,35 +28,50 @@
         <advanced>true</advanced>
     </field>
     <field>
-        <id>u5g-monitor4</id>
-        <label>IPv4 monitor IP</label>
-        <type>text</type>
+        <id>u5g-tunnelMode</id>
+        <label>GRE IPv4 addresses</label>
+        <type>dropdown</type>
+        <help>UniFi Default uses 100.127.125.129 for OPNsense and 100.127.125.128 for the modem.</help>
         <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to select an unused public address for IPv4 monitoring.</help>
     </field>
     <field>
-        <id>u5g-name4</id>
-        <label>IPv4 gateway name</label>
+        <id>u5g-tunnelLocal</id>
+        <label>OPNsense tunnel IPv4</label>
+        <type>text</type>
+        <help>Enter the IPv4 address the modem expects OPNsense to use inside the GRE tunnel.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
+        <id>u5g-tunnelPeer</id>
+        <label>Modem tunnel IPv4</label>
+        <type>text</type>
+        <help>Enter the modem’s IPv4 address inside the tunnel. Use two distinct addresses in the same /31.</help>
+        <advanced>true</advanced>
+    </field>
+    <field>
+        <id>u5g-monitor4-mode</id>
+        <label>IPv4 Gateway Monitor IP</label>
+        <type>dropdown</type>
+        <advanced>true</advanced>
+        <help>Automatic selects an unused public DNS address. Choose Single host to enter another public IPv4 address.</help>
+    </field>
+    <field>
+        <id>u5g-monitor4</id>
+        <label>IPv4 monitor address</label>
         <type>text</type>
         <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to derive the gateway name from the interface name.</help>
+    </field>
+    <field>
+        <id>u5g-monitor6-mode</id>
+        <label>IPv6 Gateway Monitor IP</label>
+        <type>dropdown</type>
+        <advanced>true</advanced>
+        <help>Automatic selects an unused public DNS address. Choose Single host to enter another public IPv6 address.</help>
     </field>
     <field>
         <id>u5g-monitor6</id>
-        <label>IPv6 monitor IP</label>
+        <label>IPv6 monitor address</label>
         <type>text</type>
         <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to select an unused public address for IPv6 monitoring.</help>
-    </field>
-    <field>
-        <id>u5g-name6</id>
-        <label>IPv6 gateway name</label>
-        <type>text</type>
-        <advanced>true</advanced>
-        <hint>Automatic</hint>
-        <help>Leave blank to derive the gateway name from the interface name.</help>
     </field>
 </form>

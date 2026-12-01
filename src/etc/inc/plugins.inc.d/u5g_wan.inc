@@ -46,7 +46,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
             'ipprotocol' => 'inet',
             'protocol' => 'icmp',
             'icmptype' => 'echoreq',
-            'from' => ManagedWan::LOCAL,
+            'from' => $tunnel['tunnel-local-addr'],
             'to' => $monitor['target'],
         ];
         // GRE removal also removes the host route. Keep probe states bound to
@@ -84,7 +84,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
     // Match after saved rules (50/100) and before native automatic rules (200).
     if ($mode === 'advanced') {
         $fw->registerSourceNatRule(150, $rule + ['ipprotocol' => 'inet'] +
-            ($overlap ? ['target' => ManagedWan::LOCAL] : []));
+            ($overlap ? ['target' => $tunnel['tunnel-local-addr']] : []));
     } elseif ($overlap) {
         // PF may omit the duplicate address from the second GRE's dynamic
         // table. Keep the native network and IPsec port scopes with a literal target.
@@ -96,7 +96,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings, bool $overlap): void
                     'ipprotocol' => 'inet',
                     'source' => ['network' => $network],
                     'destination' => ['any' => true],
-                    'target' => ManagedWan::LOCAL,
+                    'target' => $tunnel['tunnel-local-addr'],
                     'dstport' => $port,
                     'staticnatport' => $port !== null,
                     'descr' => 'UniFi 5G Max Source NAT',

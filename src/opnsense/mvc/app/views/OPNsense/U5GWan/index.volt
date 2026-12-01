@@ -87,6 +87,17 @@ $(function () {
         });
     }
 
+    function confirmDelete(id) {
+        BootstrapDialog.confirm({
+            type: BootstrapDialog.TYPE_DEFAULT,
+            title: page.data('delete-title'),
+            message: page.data('delete-message'),
+            btnCancelLabel: page.data('cancel'),
+            btnOKLabel: page.data('confirm'),
+            callback: confirmed => { if (confirmed) run('delete', {id}); }
+        });
+    }
+
     function onLink(address, interfaceId) {
         function number(value) {
             const parts = String(value).split('.');
@@ -102,7 +113,6 @@ $(function () {
     }
 
     field('description').attr({maxlength: 29, spellcheck: 'false'});
-    field('name4').add(field('name6')).attr({maxlength: 32, spellcheck: 'false'});
     // Anchor the picker outside the modal body's scroll container.
     dialog.find('.modal-body').css('position', 'static');
     field('modem').attr({autocomplete: 'off', spellcheck: 'false'}).css('position', 'relative').on('keydown', function (event) {
@@ -166,12 +176,35 @@ $(function () {
             settings[field('ipv6').is(':checked') ? 'nat6Error' : 'nat4Error'] : '';
     }
 
+    function loadMonitor(family, gateway) {
+        const name = 'monitor' + family;
+        const choices = settings.publicMonitors[family];
+        const address = gateway?.monitor || '';
+        const automatic = !address || gateway.automatic;
+        const group = $('<optgroup>').attr('label', page.data('public-dns'));
+        choices.forEach(ip => group.append(new Option(ip, ip)));
+        field(name).val(address);
+        field(name + '-mode').empty().append(
+            new Option(page.data('automatic'), 'auto'),
+            new Option(page.data('single-host'), 'single'),
+            group
+        ).val(automatic ? 'auto' : choices.includes(address) ? address : 'single')
+            .data('automatic-address', automatic ? address : '').selectpicker('refresh');
+    }
+
     function dialogState() {
         const expanded = advanced.hasClass('fa-toggle-on');
         const ipv6 = field('ipv6').is(':checked');
-        field('monitor6').closest('tr').toggle(expanded && ipv6);
-        field('name6').closest('tr').toggle(expanded && (ipv6 || Boolean(editing?.gateways[6])));
-        ['description', 'ipv6', 'nat', 'name4'].forEach(function (name) {
+        const manual = field('tunnelMode').val() === 'manual';
+        ['tunnelLocal', 'tunnelPeer'].forEach(name => field(name).closest('tr').toggle(expanded && manual));
+        [4, 6].forEach(function (family) {
+            const name = 'monitor' + family;
+            const mode = field(name + '-mode');
+            const visible = expanded && (family === 4 || ipv6);
+            mode.closest('tr').toggle(visible);
+            field(name).closest('tr').toggle(visible && mode.val() === 'single');
+        });
+        ['description', 'ipv6', 'nat', 'tunnelMode'].forEach(function (name) {
             field(name).closest('tr').toggle(expanded);
         });
         const error = natError();
@@ -187,20 +220,22 @@ $(function () {
         field('modem').typeahead('hide').val(row?.modem || '');
         suggestions = [];
         field('description').val(row?.wan || '').prop('readonly', edit);
+        const inner = row?.inner || settings.defaultInner;
+        field('tunnelLocal').val(inner['tunnel-local-addr']);
+        field('tunnelPeer').val(inner['tunnel-remote-addr']);
+        const builtIn = Object.keys(settings.defaultInner).every(key => inner[key] === settings.defaultInner[key]);
+        field('tunnelMode').empty().append(
+            new Option(page.data('unifi-default'), 'default'),
+            new Option(page.data('manual-override'), 'manual')
+        ).val(builtIn ? 'default' : 'manual').selectpicker('refresh');
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
-        [4, 6].forEach(function (family) {
-            const gateway = row?.gateways[family];
-            const stagedName = family === 6 && row?.draft.name6 !== 'auto' ? row?.draft.name6 : '';
-            field('name' + family).val(gateway?.name || stagedName || '').prop('readonly', Boolean(gateway) || (edit && family === 4));
-            const stagedMonitor = row?.draft['monitor' + family];
-            field('monitor' + family).val(stagedMonitor && stagedMonitor !== 'auto' ? stagedMonitor : gateway?.monitor || '');
-        });
+        [4, 6].forEach(family => loadMonitor(family, row?.gateways[family]));
         $('#u5g-locked').toggleClass('hidden', !edit);
         notify(modalError, '');
         clearFormValidation(form.attr('id'));
         dialog.find('.modal-title').text(page.data(edit ? 'edit-title' : 'add-title'));
         dialog.find('.model-header-icon').toggleClass('fa-plus', !edit).toggleClass('fa-pencil', edit);
-        if (advanced.hasClass('fa-toggle-on') !== edit) {
+        if (advanced.hasClass('fa-toggle-on')) {
             advanced.trigger('click');
         }
         dialogState();
@@ -219,13 +254,29 @@ $(function () {
             field('nat').focus();
             return;
         }
-        const data = {modem: field('modem').val().trim()};
+        const data = {modem: field('modem').val().trim(), tunnelMode: field('tunnelMode').val()};
+        if (data.tunnelMode === 'manual') {
+            data.tunnelLocal = field('tunnelLocal').val().trim();
+            data.tunnelPeer = field('tunnelPeer').val().trim();
+        }
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
-        ['monitor4', 'monitor6', 'name6'].forEach(name => data[name] = field(name).val().trim());
+        for (const family of [4, 6]) {
+            if (family === 6 && data.ipv6 === '0') {
+                continue;
+            }
+            const name = 'monitor' + family;
+            const mode = field(name + '-mode').val();
+            const input = field(name);
+            if (mode === 'single' && !input.val().trim()) {
+                showMonitorError(name, page.data('monitor-required'));
+                return;
+            }
+            data[name] = mode === 'single' ? input.val().trim() : mode === 'auto' ? '' : mode;
+        }
         if (editing) {
             data.id = editing.id;
         } else {
-            ['description', 'name4'].forEach(name => data[name] = field(name).val().trim());
+            data.description = field('description').val().trim();
         }
         notify(modalError, '');
         notify(status, '');
@@ -237,17 +288,42 @@ $(function () {
                 dialog.modal('hide');
             } else {
                 if (response.field && response.message) {
-                    const input = field(response.field);
+                    if (['monitor4', 'monitor6'].includes(response.field)) {
+                        showMonitorError(response.field, response.message);
+                        return;
+                    }
+                    const useTunnelMode = ['tunnelLocal', 'tunnelPeer'].includes(response.field) &&
+                        field('tunnelMode').val() === 'default';
+                    const input = field(useTunnelMode ? 'tunnelMode' : response.field);
                     if (input.closest('[data-advanced="true"]').length && !advanced.hasClass('fa-toggle-on')) {
                         advanced.trigger('click');
                     }
                     handleFormValidation(form.attr('id'), {[input.attr('id')]: response.message});
-                    input.focus();
+                    if (useTunnelMode) {
+                        input.closest('.bootstrap-select').find('button.dropdown-toggle').focus();
+                    } else {
+                        input.focus();
+                    }
                 } else {
                     notify(modalError, response.message || page.data('failed'));
                 }
             }
         });
+    }
+
+    function showMonitorError(name, message) {
+        if (!advanced.hasClass('fa-toggle-on')) {
+            advanced.trigger('click');
+        }
+        dialogState();
+        const mode = field(name + '-mode');
+        const input = mode.val() === 'single' ? field(name) : mode;
+        handleFormValidation(form.attr('id'), {[input.attr('id')]: message});
+        if (input === mode) {
+            mode.closest('.bootstrap-select').find('button.dropdown-toggle').focus();
+        } else {
+            input.focus();
+        }
     }
 
     field('service').on('change', function () { run('setService', {enabled: this.checked ? '1' : '0'}); });
@@ -272,20 +348,33 @@ $(function () {
         deviceRows.find('.u5g-select').not(this).prop('checked', false);
         controls();
     });
+    deviceRows.on('click', '.u5g-delete', function () {
+        confirmDelete($(this).closest('tr').attr('data-id'));
+    });
     field('add').on('click', function () { openDevice(null); });
     field('apply').on('click', function () { run('apply', {}); });
     field('delete').on('click', function () {
         const id = deviceRows.find('.u5g-select:checked').closest('tr').attr('data-id');
-        BootstrapDialog.confirm({
-            type: BootstrapDialog.TYPE_DEFAULT,
-            title: page.data('delete-title'),
-            message: page.data('delete-message'),
-            btnCancelLabel: page.data('cancel'),
-            btnOKLabel: page.data('confirm'),
-            callback: confirmed => { if (confirmed) run('delete', {id}); }
-        });
+        confirmDelete(id);
     });
     field('ipv6').add(field('nat')).on('change', dialogState);
+    field('tunnelMode').on('change', function () {
+        clearFormValidation(form.attr('id'));
+        dialogState();
+    });
+    field('tunnelPeer').after($('#u5g-tunnel-warning'));
+    [4, 6].forEach(function (family) {
+        const name = 'monitor' + family;
+        field(name + '-mode').on('change', function () {
+            const mode = $(this).val();
+            const address = mode === 'auto' ? $(this).data('automatic-address') : mode;
+            if (mode !== 'single' && address) {
+                field(name).val(address);
+            }
+            clearFormValidation(form.attr('id'));
+            dialogState();
+        });
+    });
     advanced.on('click', () => setTimeout(dialogState, 0));
     save.on('click', saveDevice);
     form.on('submit', function (event) {
@@ -300,6 +389,12 @@ $(function () {
 </script>
 
 <div id="u5g-settings"
+     data-unifi-default="{{ lang._('UniFi Default') }}"
+     data-manual-override="{{ lang._('Manual Override') }}"
+     data-automatic="{{ lang._('Automatic') }}"
+     data-single-host="{{ lang._('Single host') }}"
+     data-public-dns="{{ lang._('Public DNS servers') }}"
+     data-monitor-required="{{ lang._('Enter an IP address for this address family.') }}"
      data-enabled="{{ lang._('Enabled') }}"
      data-disabled="{{ lang._('Disabled') }}"
      data-failed="{{ lang._('Could not apply the 5G WAN settings.') }}"
@@ -402,9 +497,13 @@ $(function () {
         <td class="u5g-address"></td>
         <td class="u5g-status"></td>
         <td>
-            <button type="button" class="btn btn-xs btn-default u5g-edit"
+            <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-edit u5g-edit"
                     title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
-                <i class="fa fa-fw fa-pencil"></i>
+                <span class="fa fa-fw fa-pencil" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-delete u5g-delete"
+                    title="{{ lang._('Delete device') }}" aria-label="{{ lang._('Delete device') }}">
+                <span class="fa fa-fw fa-trash-o" aria-hidden="true"></span>
             </button>
         </td>
     </tr>
@@ -414,8 +513,11 @@ $(function () {
 .u5g-device-row.row-disabled { opacity: 0.4; }
 </style>
 <div id="u5g-locked" class="text-muted __mb hidden">
-    {{ lang._('The interface name and existing gateway names are fixed after creation.') }}
+    {{ lang._('The interface name is fixed after creation.') }}
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
+<div id="u5g-tunnel-warning" class="text-warning">
+    <small>{{ lang._('The modem defines the addresses needed, using incorrect ones will result in no connection.') }}</small>
+</div>
 {{ partial('layout_partials/base_dialog', ['fields':setupForm, 'id':'u5g-device-dialog', 'label':lang._('Add device')]) }}

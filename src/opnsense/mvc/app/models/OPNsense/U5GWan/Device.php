@@ -33,9 +33,10 @@ final class Device
         return ManagedWan::assignment($this->greInterface());
     }
 
-    public function configuredEnabled(): bool
+    public function configuredEnabled(bool $includePending = true): bool
     {
-        return $this->deviceEnabled !== '' ? $this->deviceEnabled === '1' : $this->appliedEnabled();
+        $enabled = $includePending && $this->pendingEnabled !== '' ? $this->pendingEnabled : $this->deviceEnabled;
+        return $enabled !== '' ? $enabled === '1' : $this->appliedEnabled();
     }
 
     public function appliedEnabled(): bool
@@ -89,23 +90,24 @@ final class Device
     {
         $name = $this->gatewayName();
         $alias = $this->leaseTable();
-        $gateway = (new Gateways())->gatewaysIndexedByName()[$name] ?? [];
+        $gateway = $this->gateway(6);
+        $interface = $this->assignment();
         $tunnel = ManagedWan::tunnel($this);
         $device = $tunnel['greif'] ?? '';
-        $peer = explode('%', $gateway['gateway'] ?? '')[0];
-        if ($name === '' || $alias === '' || $device === '' || ($gateway['if'] ?? '') !== $device ||
-            ($gateway['ipprotocol'] ?? '') !== 'inet6' || !is_linklocal($peer) ||
-            empty($gateway['monitor']) || !empty($gateway['monitor_disable']) ||
-            !empty($gateway['monitor_noroute']) || !empty($gateway['force_down'])) {
+        if ($name === '' || $alias === '' || $device === '' || (string) $gateway->interface !== $interface ||
+            (string) $gateway->ipprotocol !== 'inet6' || (string) $gateway->monitor === '' ||
+            (string) $gateway->monitor_disable === '1' || (string) $gateway->monitor_noroute === '1' ||
+            (string) $gateway->force_down === '1') {
             throw new \InvalidArgumentException('The managed GRE IPv6 gateway or lease table is unavailable.');
         }
         return [
             'gateway' => $name,
             'alias' => $alias,
             'device' => $device,
-            'interface' => $gateway['interface'],
+            'interface' => $interface,
             'iaid' => (int) $this->iaid,
             'modem' => $tunnel['remote-addr'],
+            'peer' => ManagedWan::modemPeer6($tunnel['remote-addr']),
         ];
     }
 }

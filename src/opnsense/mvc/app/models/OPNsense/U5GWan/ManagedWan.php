@@ -13,6 +13,7 @@ class ManagedWan
 {
     public const LOCAL = '100.127.125.129';
     public const PEER = '100.127.125.128';
+    public const DEFAULT_INNER = ['tunnel-local-addr' => self::LOCAL, 'tunnel-remote-addr' => self::PEER];
     public const REFERENCED = 7;
     public const INTERFACE_DESCRIPTION_PATTERN = '/^[A-Za-z][A-Za-z0-9_]{0,28}$/D';
     private const MONITORS = [
@@ -39,21 +40,20 @@ class ManagedWan
         array $tunnels,
         array $devices,
         array $interfaces,
-        array $managedDevices = []
+        array $managedDevices = [],
+        array $inner = self::DEFAULT_INNER
     ): array {
         self::validateModem($modem);
+        $inner = self::tunnelAddresses($inner['tunnel-local-addr'], $inner['tunnel-remote-addr'], $modem);
         if (!in_array($parent, $interfaces, true)) {
             throw new InvalidArgumentException('The modem must be directly reachable through an assigned interface.');
         }
         foreach ($tunnels as $tunnel) {
-            $overlaps = array_intersect([self::LOCAL, self::PEER], [
-                $tunnel['tunnel-local-addr'] ?? '',
-                $tunnel['tunnel-remote-addr'] ?? '',
-            ]);
-            if (($tunnel['remote-addr'] ?? '') === $modem ||
-                ($overlaps && !in_array($tunnel['greif'] ?? '', $managedDevices, true))) {
+            if (($tunnel['remote-addr'] ?? '') === $modem) {
                 throw new InvalidArgumentException('Existing GRE matches the modem or uses its tunnel addresses. Review that tunnel in Interfaces → Devices → GRE before creating a new one.');
             }
+            self::checkInnerOverlap($inner, $tunnel,
+                !empty($tunnel['managed']) || in_array($tunnel['greif'] ?? '', $managedDevices, true));
             $devices[] = $tunnel['greif'];
         }
         if ($nat && ($error = self::natError($mode, $ipv6)) !== null) {
@@ -70,9 +70,47 @@ class ManagedWan
         return [
             'device' => "gre$index",
             'interface' => "opt$slot",
-            'peer6' => self::modemPeer6($modem),
             'nat' => $nat,
+            'inner' => $inner,
         ];
+    }
+
+    public static function tunnelAddresses(string $local, string $peer, string $modem): array
+    {
+        foreach ([7 => $local, 8 => $peer] as $field => $address) {
+            if (!filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
+                preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $address) ||
+                $address === $modem) {
+                throw new InvalidArgumentException(gettext('Enter a usable tunnel IPv4 address distinct from the modem LAN address.'), $field);
+            }
+        }
+        if ((ip2long($local) ^ ip2long($peer)) !== 1) {
+            throw new InvalidArgumentException(gettext('Use two distinct IPv4 addresses in the same /31.'), 8);
+        }
+        return ['tunnel-local-addr' => $local, 'tunnel-remote-addr' => $peer];
+    }
+
+    private static function checkInnerOverlap(array $inner, array $tunnel, bool $managed): void
+    {
+        $other = array_intersect_key($tunnel, self::DEFAULT_INNER);
+        if (array_intersect($inner, $other) && (!$managed || $inner != $other)) {
+            throw new InvalidArgumentException(gettext('The tunnel addresses overlap another GRE tunnel.'), 7);
+        }
+    }
+
+    private static function checkConnectedNetworks(array $inner, array $interfaces, array $managedDevices): void
+    {
+        foreach (interfaces_addresses($interfaces) as $address) {
+            if ($address['family'] !== 'inet' || in_array($address['name'], $managedDevices, true) ||
+                empty($address['bits'])) {
+                continue;
+            }
+            foreach ($inner as $endpoint) {
+                if (ip_in_subnet($endpoint, $address['address'] . '/' . $address['bits'])) {
+                    throw new InvalidArgumentException(gettext('The tunnel addresses overlap a connected IPv4 network.'), 7);
+                }
+            }
+        }
     }
 
     public static function natError(string $mode, bool $ipv6): ?string
@@ -87,22 +125,25 @@ class ManagedWan
     public static function validateModem(string $modem): void
     {
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
-            preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $modem) ||
-            in_array($modem, [self::LOCAL, self::PEER], true)) {
+            preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $modem)) {
             throw new InvalidArgumentException('Enter the modem’s LAN IPv4 address.', 1);
         }
     }
 
-    private static function modemPeer6(string $modem): string
+    public static function modemPeer6(string $modem): string
     {
         $octets = array_map('intval', explode('.', $modem));
         return sprintf('fe80::5efe:%x:%x', ($octets[0] << 8) | $octets[1], ($octets[2] << 8) | $octets[3]);
     }
 
-    public static function monitor(int $family, string $override, array $reserved, callable $hasHostRoute): string
-    {
+    public static function monitor(
+        int $family, string $override, array $reserved, callable $hasHostRoute, string $preferred = ''
+    ): string {
         $candidates = $override === 'auto' ? self::MONITORS[$family] : [$override];
         shuffle($candidates);
+        if ($override === 'auto' && in_array($preferred, $candidates, true)) {
+            $candidates = array_merge([$preferred], array_diff($candidates, [$preferred]));
+        }
         $flag = $family === 4 ? FILTER_FLAG_IPV4 : FILTER_FLAG_IPV6;
         if ($override !== 'auto' && (!filter_var($override, FILTER_VALIDATE_IP, $flag | FILTER_FLAG_GLOBAL_RANGE) ||
             ($family === 4 && (int) explode('.', $override)[0] >= 224) ||
@@ -118,6 +159,20 @@ class ManagedWan
         throw new InvalidArgumentException(
             "Choose an IPv$family monitor address unused by DNS, another gateway or a host route.", $family
         );
+    }
+
+    public static function publicMonitors(): array
+    {
+        return self::MONITORS;
+    }
+
+    public static function monitorSelection(string $address, string $automaticAddress): array
+    {
+        $packed = @inet_pton($address);
+        return [
+            'monitor' => $packed === false ? $address : inet_ntop($packed),
+            'automatic' => $packed !== false && $packed === @inet_pton($automaticAddress),
+        ];
     }
 
     public static function interfaceDescription(string $description, array $existing): string
@@ -141,40 +196,41 @@ class ManagedWan
     }
 
     public static function gatewayPlan(
-        string $description, string $peer6, bool $ipv6, array $overrides,
-        array $existing, array $reserved, callable $hasHostRoute
+        string $description, bool $ipv6, array $monitors,
+        array $existing, array $reserved, callable $hasHostRoute, array $preferred = []
     ): array {
-        $peers = ['inet' => self::PEER];
-        if ($ipv6) {
-            $peers['inet6'] = $peer6;
-        }
         $result = [];
-        foreach ($peers as $family => $peer) {
-            $version = $family === 'inet' ? 4 : 6;
-            [$name, $monitor] = $overrides[$family];
-            $name = $name === 'auto' ? strtoupper("{$description}_V$version") : $name;
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name)) {
-                throw new InvalidArgumentException('Use valid OPNsense gateway names.');
-            }
-            if (isset($existing[$name]) || isset($result[$name])) {
-                throw new InvalidArgumentException("Gateway $name already exists. Choose a distinct name.");
-            }
+        foreach ($ipv6 ? ['inet' => 4, 'inet6' => 6] : ['inet' => 4] as $family => $version) {
+            $name = self::gatewayName($description, $version, $existing);
             $result[$name] = [
                 'family' => $family,
-                'peer' => $peer,
-                'monitor' => self::monitor($version, $monitor, $reserved, $hasHostRoute),
+                'monitor' => self::monitor($version, $monitors[$family], $reserved, $hasHostRoute, $preferred[$family] ?? ''),
             ];
+            if ($monitors[$family] === 'auto') {
+                $result[$name]['automatic'] = true;
+            }
         }
         return $result;
     }
 
+    private static function gatewayName(string $description, int $family, array $existing): string
+    {
+        $name = strtoupper("{$description}_V$family");
+        if (!preg_match(self::INTERFACE_DESCRIPTION_PATTERN, $description) || isset($existing[$name])) {
+            throw new InvalidArgumentException("Cannot use gateway name $name. Choose a distinct interface name.", 3);
+        }
+        return $name;
+    }
+
     public static function proposal(
         string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
-        array $overrides, callable $hasHostRoute, string $description = '', ?string $editing = null
+        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null, bool $applying = false,
+        array $inner = self::DEFAULT_INNER
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
-        $managed = array_diff_key($settings->devices(), $editing === null ? [] : [$editing => true]);
+        $savedDevices = $settings->devices();
+        $managed = array_diff_key($savedDevices, $editing === null ? [] : [$editing => true]);
         $staged = array_filter(array_map(static fn (Device $device) => $device->pendingCreate(), $managed));
         if (count($managed) >= ($settings->multiple() ? 2 : 1)) {
             throw new InvalidArgumentException('The configured limit for UniFi 5G devices has been reached.');
@@ -186,14 +242,16 @@ class ManagedWan
             iterator_to_array($gre->gre->iterateItems())
         ));
         foreach ($staged as $other) {
-            $tunnels[] = ['remote-addr' => $other['modem'], 'greif' => ''];
+            $tunnels[] = ['remote-addr' => $other['modem'], 'greif' => '', 'managed' => true] +
+                ($other['inner'] ?? self::DEFAULT_INNER);
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
+        $interfaces = array_keys((array) $config->interfaces);
+        $managedDevices = array_map(static fn (Device $device) => $device->greInterface(), $managed);
         $plan = self::plan(
-            $modem, $parent, $ipv6, $nat, $mode,
-            $tunnels, $devices, array_keys((array) $config->interfaces),
-            array_map(static fn (Device $device) => $device->greInterface(), $managed)
+            $modem, $parent, $ipv6, $nat, $mode, $tunnels, $devices, $interfaces, $managedDevices, $inner
         );
+        self::checkConnectedNetworks($plan['inner'], $interfaces, $managedDevices);
         $descriptions = [];
         foreach ($config->interfaces->children() as $id => $assignment) {
             $descriptions[] = (string) $assignment->descr ?: strtoupper($id);
@@ -204,10 +262,16 @@ class ManagedWan
             throw new InvalidArgumentException('The modem-facing interface needs an IPv4 address.');
         }
         $existing = (new Gateways())->gatewaysIndexedByName(true, true, true);
-        $reserved = self::reservedMonitors($config, $existing);
+        $reserved = self::reservedMonitors($config, $existing, $managed, $applying);
         foreach ($staged as $other) {
             $existing += $other['gateways'];
-            $reserved = array_merge($reserved, array_column($other['gateways'], 'monitor'));
+        }
+        $preferred = [];
+        $previous = $savedDevices[$editing] ?? null;
+        foreach ($previous?->pendingCreate()['gateways'] ?? [] as $gateway) {
+            if (!empty($gateway['automatic'])) {
+                $preferred[$gateway['family']] = $gateway['monitor'];
+            }
         }
         return $plan + [
             'modem' => $modem,
@@ -215,14 +279,28 @@ class ManagedWan
             'description' => $description,
             'ipv6' => $ipv6,
             'gateways' => self::gatewayPlan(
-                $description, $plan['peer6'], $ipv6, $overrides, $existing, $reserved, $hasHostRoute
+                $description, $ipv6, $monitors, $existing, $reserved, $hasHostRoute, $preferred
             ),
         ];
     }
 
-    private static function reservedMonitors(\SimpleXMLElement $config, array $gateways): array
-    {
+    private static function reservedMonitors(
+        \SimpleXMLElement $config, array $gateways, array $siblings, bool $applying
+    ): array {
         $reserved = array_column($gateways, 'monitor');
+        foreach ($siblings as $device) {
+            foreach ($device->pendingCreate()['gateways'] ?? [] as $gateway) {
+                if (!$applying || empty($gateway['automatic'])) {
+                    $reserved[] = $gateway['monitor'];
+                }
+            }
+            $draft = $device->pendingOptions();
+            foreach ([4, 6] as $family) {
+                if (isset($draft["monitor$family"]) && (!$applying || empty($draft["automaticMonitor$family"]))) {
+                    $reserved[] = $draft["monitor$family"];
+                }
+            }
+        }
         foreach ($config->system->dnsserver as $server) {
             $reserved[] = (string) $server;
         }
@@ -243,7 +321,7 @@ class ManagedWan
         return $reserved;
     }
 
-    public static function editPlan(Device $device, array $options, callable $hasHostRoute): array
+    public static function editPlan(Device $device, array $options, callable $hasHostRoute, bool $applying = false): array
     {
         $settings = $device;
         $config = Config::getInstance()->object();
@@ -254,7 +332,20 @@ class ManagedWan
         }
         $modem = $options['modem'] ?? $tunnel['remote-addr'];
         self::validateModem($modem);
-        $endpoint = [];
+        $currentInner = array_intersect_key($tunnel, self::DEFAULT_INNER);
+        $inner = $options['inner'] ?? $currentInner;
+        $inner = self::tunnelAddresses($inner['tunnel-local-addr'], $inner['tunnel-remote-addr'], $modem);
+        $endpoint = array_diff_assoc($inner, $currentInner);
+        if ($endpoint) {
+            $managedDevices = array_map(static fn (Device $entry) => $entry->greInterface(), (new Settings())->devices());
+            foreach ((new Gre())->gre->iterateItems() as $other) {
+                $name = (string) $other->greif;
+                if ($name !== $tunnel['greif']) {
+                    self::checkInnerOverlap($inner, $other->getNodes(), in_array($name, $managedDevices, true));
+                }
+            }
+            self::checkConnectedNetworks($inner, array_keys((array) $config->interfaces), $managedDevices);
+        }
         if ($modem !== $tunnel['remote-addr']) {
             $parent = $options['parent'] ?? '';
             if ($parent === '' || $parent === $interface) {
@@ -265,7 +356,7 @@ class ManagedWan
                     throw new InvalidArgumentException('The modem address is already used by another GRE device.', 1);
                 }
             }
-            $endpoint = ['local-addr' => $parent, 'remote-addr' => $modem];
+            $endpoint += ['local-addr' => $parent, 'remote-addr' => $modem];
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         if ($options['nat'] && ($error = self::natError($mode, $options['ipv6'])) !== null) {
@@ -274,10 +365,16 @@ class ManagedWan
 
         $model = new Gateways();
         $names = $model->gatewaysIndexedByName(true, true, true);
-        $reserved = self::reservedMonitors($config, $names);
+        $siblings = array_diff_key((new Settings())->devices(), [$device->id => true]);
+        $draft = $device->pendingOptions();
+        $otherGateways = $names;
+        foreach ([4, 6] as $family) {
+            unset($otherGateways[(string) ($device->gateway($family, $model)?->name ?? '')]);
+        }
+        $reserved = self::reservedMonitors($config, $otherGateways, $siblings, $applying);
         $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-            if ($family === 6 && !$options['ipv6'] && (!$endpoint || (string) $settings->managedGateway === '')) {
+            if ($family === 6 && !$options['ipv6']) {
                 continue;
             }
             $id = (string) $settings->$field;
@@ -286,32 +383,47 @@ class ManagedWan
                 ($item !== null && (string) $item->interface !== $interface)) {
                 throw new InvalidArgumentException('The managed gateway is missing or reassigned.');
             }
-            $target = $family === 6 && !$options['ipv6'] ? (string) $item->monitor : $options["monitor$family"];
-            $saved = (string) ($item?->monitor ?? '');
-            $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
-                self::monitor($family, $target, $reserved, $hasHostRoute);
-            if ($item !== null) {
-                $changes[$family] = ['id' => $id, 'monitor' => $monitor];
-                if ($family === 6 && $endpoint) {
-                    $changes[$family]['peer'] = self::modemPeer6($modem);
-                }
+            $target = $options["monitor$family"] ?? ($item === null ? 'auto' : '');
+            if ($target === '') {
                 continue;
             }
-
-            $description = (string) $config->interfaces->$interface->descr;
-            $name = $options['name6'] === 'auto' ? strtoupper("{$description}_V6") : $options['name6'];
-            if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,31}$/D', $name) || isset($names[$name])) {
-                throw new InvalidArgumentException('Choose an unused IPv6 gateway name.', 3);
+            $saved = (string) ($item?->monitor ?? '');
+            $current = self::monitorSelection($saved, $settings->{"automaticMonitor$family"});
+            $automatic = $target === 'auto' || !empty($options["automaticMonitor$family"]);
+            if ($automatic) {
+                $preferred = match (true) {
+                    $target !== 'auto' => $target,
+                    $current['automatic'] => $saved,
+                    !empty($draft["automaticMonitor$family"]) => $draft["monitor$family"],
+                    default => '',
+                };
+                $monitor = self::monitor(
+                    $family, 'auto', $reserved,
+                    static fn (string $address): bool => $address !== $current['monitor'] && $hasHostRoute($address),
+                    $preferred
+                );
+            } else {
+                $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
+                    self::monitor($family, $target, $reserved, $hasHostRoute);
             }
-            $changes[6] = ['name' => $name, 'monitor' => $monitor,
-                'peer' => self::modemPeer6($modem)];
+            if ($monitor === $saved && $automatic === $current['automatic']) {
+                continue;
+            }
+            $change = ['monitor' => $monitor, 'automatic' => $automatic];
+            if ($item !== null) {
+                $change['id'] = $id;
+            } else {
+                $description = (string) $config->interfaces->$interface->descr;
+                $change['name'] = self::gatewayName($description, $family, $names);
+            }
+            $changes[$family] = $change;
         }
         return ['interface' => $interface, 'gateways' => $changes, 'endpoint' => $endpoint];
     }
 
     public static function applyOptions(Settings $model, Device $device, array $options, callable $hasHostRoute): void
     {
-        $plan = self::editPlan($device, $options, $hasHostRoute);
+        $plan = self::editPlan($device, $options, $hasHostRoute, applying: true);
         $config = Config::getInstance()->object();
         $settings = $device;
         $interface = $plan['interface'];
@@ -327,18 +439,16 @@ class ManagedWan
             $gre->serializeToConfig();
         }
         $gateways = new Gateways();
-        foreach ($plan['gateways'] as $change) {
+        foreach ($plan['gateways'] as $family => $change) {
             if (isset($change['id'])) {
                 $item = $gateways->getNodeByReference('gateway_item.' . $change['id']);
                 $item->monitor = $change['monitor'];
-                if (isset($change['peer'])) {
-                    $item->gateway = $change['peer'];
-                }
             } else {
                 $settings->managedGateway = self::addGateway($gateways, $interface, $change['name'], [
-                    'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'],
+                    'family' => 'inet6', 'monitor' => $change['monitor'],
                 ]);
             }
+            $settings->{"automaticMonitor$family"} = $change['automatic'] ? $change['monitor'] : '';
         }
         $gateways->serializeToConfig();
         $settings->ipv6Enabled = $options['ipv6'] ? '1' : '0';
@@ -355,7 +465,7 @@ class ManagedWan
         $family = $gateway['family'];
         $item->setNodes([
             'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
-            'ipprotocol' => $family, 'gateway' => $gateway['peer'],
+            'ipprotocol' => $family,
             'defaultgw' => '0', 'disabled' => '1',
             'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
             // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
@@ -377,7 +487,6 @@ class ManagedWan
         $settings->iaid = (string) $iaid;
         $settings->pendingCreate = json_encode($plan, JSON_THROW_ON_ERROR);
         $settings->deviceEnabled = '1';
-        $model->pendingApply = '1';
         $model->serializeToConfig();
     }
 
@@ -391,12 +500,10 @@ class ManagedWan
         $tunnel->setNodes([
             'local-addr' => $plan['parent'],
             'remote-addr' => $plan['modem'],
-            'tunnel-local-addr' => self::LOCAL,
-            'tunnel-remote-addr' => self::PEER,
             'tunnel-remote-net' => '31',
             'greif' => $plan['device'],
             'descr' => self::DESCRIPTION,
-        ]);
+        ] + ($plan['inner'] ?? self::DEFAULT_INNER));
         $gre->serializeToConfig();
         self::stageAssignment(
             $config->interfaces, $interface, $plan['device'], $plan['description'], array_key_first($plan['gateways'])
@@ -405,19 +512,15 @@ class ManagedWan
         (new InterfaceField())->resetStaticOptions();
         $gateways = new Gateways();
         foreach ($plan['gateways'] as $name => $gateway) {
-            $slot = $gateway['family'] === 'inet6' ? 'managedGateway' : 'managedGateway4';
-            if ($slot === 'managedGateway4' && count($model->devices()) > 1) {
-                // Core requires unique configured gateway IPs. Its GRE code
-                // also publishes the peer per interface for dynamic gateways.
-                $gateway['peer'] = '';
-            }
+            $family = $gateway['family'] === 'inet6' ? 6 : 4;
+            $slot = $family === 6 ? 'managedGateway' : 'managedGateway4';
             $settings->$slot = self::addGateway($gateways, $interface, $name, $gateway);
+            $settings->{"automaticMonitor$family"} = !empty($gateway['automatic']) ? $gateway['monitor'] : '';
         }
         $gateways->serializeToConfig();
 
         $settings->natEnabled = $plan['nat'] ? '1' : '0';
         $settings->ipv6Enabled = $plan['ipv6'] ? '1' : '0';
-        $model->pendingApply = '1';
         // Native model fields only accept enabled assignments while building the objects.
         unset($config->interfaces->$interface->enable);
         $settings->pendingCreate = '';
@@ -456,10 +559,8 @@ class ManagedWan
                 continue;
             }
             $pinned = $overlap && $device->appliedEnabled() ? '1' : '0';
-            $peer = $overlap ? '' : self::PEER;
-            if ((string) $node->monitor_noroute !== $pinned || (string) $node->gateway !== $peer) {
+            if ((string) $node->monitor_noroute !== $pinned) {
                 $node->monitor_noroute = $pinned;
-                $node->gateway = $peer;
                 $changed = true;
             }
         }
@@ -479,7 +580,7 @@ class ManagedWan
         if (!filter_var($target, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !preg_match('/^gre[0-9]+$/D', $gre)) {
             return null;
         }
-        return ['target' => $target, 'device' => $gre];
+        return ['target' => $target, 'device' => $gre, 'source' => self::tunnel($device)['tunnel-local-addr']];
     }
 
     public static function assignment(string $device): ?string
@@ -492,13 +593,6 @@ class ManagedWan
             }
         }
         return null;
-    }
-
-    public static function serviceEnabled(): bool
-    {
-        $settings = new Settings();
-        $enabled = (string) $settings->serviceEnabled;
-        return $enabled !== '' ? $enabled === '1' : $settings->devices() !== [];
     }
 
     public static function enabledAssignment(string $device): ?string

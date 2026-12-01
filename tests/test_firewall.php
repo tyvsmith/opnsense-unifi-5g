@@ -29,7 +29,7 @@ namespace OPNsense\Firewall {
 namespace OPNsense\U5GWan {
     class ManagedWan
     {
-        public const LOCAL = "100.127.125.129";
+        public const LOCAL = "100.127.126.3";
         public static bool $pinned = false;
 
         public static function pinnedMonitor(Device $device): ?array
@@ -39,7 +39,8 @@ namespace OPNsense\U5GWan {
 
         public static function tunnel(Device $device): array
         {
-            return ['greif' => 'gre0', 'if' => 'opt1', 'ipaddr' => '192.0.2.2', 'remote-addr' => '192.0.2.3'];
+            return ['greif' => 'gre0', 'if' => 'opt1', 'ipaddr' => '192.0.2.2', 'remote-addr' => '192.0.2.3',
+                'tunnel-local-addr' => self::LOCAL];
         }
 
         public static function enabledAssignment(string $device): string
