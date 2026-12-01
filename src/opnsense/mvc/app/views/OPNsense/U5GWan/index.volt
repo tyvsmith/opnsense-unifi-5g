@@ -518,6 +518,6 @@ $(function () {
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
 <div id="u5g-tunnel-warning" class="text-warning">
-    <small>{{ lang._('Applying different GRE addresses briefly interrupts the 5G WAN.') }}</small>
+    <small>{{ lang._('The modem defines the addresses needed, using incorrect ones will result in no connection.') }}</small>
 </div>
 {{ partial('layout_partials/base_dialog', ['fields':setupForm, 'id':'u5g-device-dialog', 'label':lang._('Add device')]) }}
