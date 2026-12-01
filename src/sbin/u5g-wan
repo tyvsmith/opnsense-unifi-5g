@@ -206,7 +206,7 @@ function provision(string $modem, bool $ipv6, bool $nat, array $overrides, strin
         $parent = modemParent($modem);
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         ManagedWan::stage(ManagedWan::proposal(
-            $modem, $parent, $ipv6, $nat, false, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute', $description
+            $modem, $parent, $ipv6, $nat, $devices, $overrides, __NAMESPACE__ . '\\hasHostRoute', $description
         ));
         $config->save();
     } finally {

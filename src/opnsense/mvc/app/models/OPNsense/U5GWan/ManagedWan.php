@@ -72,8 +72,6 @@ class ManagedWan
             'interface' => "opt$slot",
             'peer6' => self::modemPeer6($modem),
             'nat' => $nat,
-            'nat4' => $nat && $mode === 'advanced',
-            'nat6' => $nat && $ipv6,
         ];
     }
 
@@ -143,7 +141,7 @@ class ManagedWan
     }
 
     public static function gatewayPlan(
-        string $description, string $peer6, bool $ipv6, bool $activate, array $overrides,
+        string $description, string $peer6, bool $ipv6, array $overrides,
         array $existing, array $reserved, callable $hasHostRoute
     ): array {
         $peers = ['inet' => self::PEER];
@@ -165,14 +163,13 @@ class ManagedWan
                 'family' => $family,
                 'peer' => $peer,
                 'monitor' => self::monitor($version, $monitor, $reserved, $hasHostRoute),
-                'enabled' => $activate,
             ];
         }
         return $result;
     }
 
     public static function proposal(
-        string $modem, string $parent, bool $ipv6, bool $nat, bool $activate, array $devices,
+        string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
         array $overrides, callable $hasHostRoute, string $description = ''
     ): array {
         $config = Config::getInstance()->object();
@@ -207,9 +204,8 @@ class ManagedWan
             'parent' => $parent,
             'description' => $description,
             'ipv6' => $ipv6,
-            'activate' => $activate,
             'gateways' => self::gatewayPlan(
-                $description, $plan['peer6'], $ipv6, $activate, $overrides, $existing, $reserved, $hasHostRoute
+                $description, $plan['peer6'], $ipv6, $overrides, $existing, $reserved, $hasHostRoute
             ),
         ];
     }
@@ -330,7 +326,7 @@ class ManagedWan
                 }
             } else {
                 $settings->managedGateway = self::addGateway($gateways, $interface, $change['name'], [
-                    'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'], 'enabled' => false,
+                    'family' => 'inet6', 'peer' => $change['peer'], 'monitor' => $change['monitor'],
                 ]);
             }
         }
@@ -350,7 +346,7 @@ class ManagedWan
         $item->setNodes([
             'name' => $name, 'descr' => self::DESCRIPTION, 'interface' => $interface,
             'ipprotocol' => $family, 'gateway' => $gateway['peer'],
-            'defaultgw' => '0', 'disabled' => $gateway['enabled'] ? '0' : '1',
+            'defaultgw' => '0', 'disabled' => '1',
             'monitor' => $gateway['monitor'], 'monitor_disable' => '0',
             // UniFi 5G GRE can drop IPv4 echo probes shorter than 4 bytes.
             'data_length' => $family === 'inet' ? '4' : '',
@@ -391,10 +387,8 @@ class ManagedWan
         $settings->natEnabled = $plan['nat'] ? '1' : '0';
         $settings->ipv6Enabled = $plan['ipv6'] ? '1' : '0';
         $settings->pendingApply = '1';
-        if (!$plan['activate']) {
-            // Native model fields only accept enabled assignments while building the objects.
-            unset($config->interfaces->$interface->enable);
-        }
+        // Native model fields only accept enabled assignments while building the objects.
+        unset($config->interfaces->$interface->enable);
         $settings->deviceEnabled = '1';
         $settings->managedGre = (string) $tunnel->getAttribute('uuid');
         $settings->serializeToConfig();
