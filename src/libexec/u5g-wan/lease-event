@@ -63,11 +63,16 @@ def refresh_policy(gateway, command):
         raise RuntimeError(f"Gateway policy refresh failed for {gateway}")
 
 
+def gateway_status(gateway, command):
+    return json.loads(command(CONFIG, "interface", "gateways", "status")).get(gateway, {})
+
+
 class MonitorRetry:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.pending = None
         self.restart_at = 0
+        self.policy_pending = False
 
     def confirmed(self, address, source):
         mismatch = (address, source)
@@ -107,14 +112,23 @@ def sync(settings, address, command=run, retry=None):
     if address is None:
         if source is not None:
             command(PLUGIN, "-s", "dpinger", "stop", gateway)
-        if published or source is not None:
+        withdrawn = bool(published) or source is not None
+        if retry is not None:
+            retry.policy_pending |= withdrawn
+            # Stopping dpinger is asynchronous. Reload after core sees the gateway down.
+            if retry.policy_pending and gateway_status(gateway, command).get("status", "down") in ("down", "force_down"):
+                refresh_policy(gateway, command)
+                retry.policy_pending = False
+        elif withdrawn:
             refresh_policy(gateway, command)
         return
+    if retry is not None:
+        retry.policy_pending = False
     if source != address:
         if retry is None or retry.can_restart():
             command(PLUGIN, "-s", "dpinger", "restart", gateway)
         return
-    status = json.loads(command(CONFIG, "interface", "gateways", "status")).get(gateway, {})
+    status = gateway_status(gateway, command)
     if status.get("loss") not in (None, "~"):
         refresh_policy(gateway, command)
         command(*table, "replace", address)
