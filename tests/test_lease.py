@@ -91,18 +91,14 @@ class NativeLeaseTests(unittest.TestCase):
             (lease.CONFIG, "u5gwan", "refresh", "GRE6"),
         ])
 
-    def test_lease_expiry_waits_for_gateway_down_before_refreshing_policy(self):
-        command = Mock(side_effect=[
-            self.address, self.address, "", "", '{"GRE6":{"status":"none"}}',
-            "", '{"GRE6":{"status":"down"}}', "OK",
-        ])
+    def test_lease_expiry_flushes_nat_and_lets_the_native_monitor_signal_loss(self):
+        command = Mock(side_effect=[self.address, self.address, "", ""])
         retry = lease.MonitorRetry()
-        with patch.object(lease, "monitor_source", side_effect=[self.address, self.address, None]):
+        with patch.object(lease, "monitor_source", return_value=self.address):
             for _ in range(3):
                 lease.sync(self.settings, None, command, retry)
         self.assertEqual([call.args[-1] for call in command.call_args_list],
-                         ["show", "show", "flush", "GRE6", "status", "show", "status", "GRE6"])
-        command.assert_called_with(lease.CONFIG, "u5gwan", "refresh", "GRE6")
+                         ["show", "show", "flush", "show"])
 
     def test_replacement_withdraws_old_alias_and_checks_the_new_monitor(self):
         command = Mock(side_effect=[self.address, "", ""])
