@@ -87,6 +87,17 @@ $(function () {
         });
     }
 
+    function confirmDelete(id) {
+        BootstrapDialog.confirm({
+            type: BootstrapDialog.TYPE_DEFAULT,
+            title: page.data('delete-title'),
+            message: page.data('delete-message'),
+            btnCancelLabel: page.data('cancel'),
+            btnOKLabel: page.data('confirm'),
+            callback: confirmed => { if (confirmed) run('delete', {id}); }
+        });
+    }
+
     function onLink(address, interfaceId) {
         function number(value) {
             const parts = String(value).split('.');
@@ -268,18 +279,14 @@ $(function () {
         deviceRows.find('.u5g-select').not(this).prop('checked', false);
         controls();
     });
+    deviceRows.on('click', '.u5g-delete', function () {
+        confirmDelete($(this).closest('tr').attr('data-id'));
+    });
     field('add').on('click', function () { openDevice(null); });
     field('apply').on('click', function () { run('apply', {}); });
     field('delete').on('click', function () {
         const id = deviceRows.find('.u5g-select:checked').closest('tr').attr('data-id');
-        BootstrapDialog.confirm({
-            type: BootstrapDialog.TYPE_DEFAULT,
-            title: page.data('delete-title'),
-            message: page.data('delete-message'),
-            btnCancelLabel: page.data('cancel'),
-            btnOKLabel: page.data('confirm'),
-            callback: confirmed => { if (confirmed) run('delete', {id}); }
-        });
+        confirmDelete(id);
     });
     field('ipv6').add(field('nat')).on('change', dialogState);
     advanced.on('click', () => setTimeout(dialogState, 0));
@@ -401,6 +408,10 @@ $(function () {
             <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-edit u5g-edit"
                     title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
                 <span class="fa fa-fw fa-pencil" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-delete u5g-delete"
+                    title="{{ lang._('Delete device') }}" aria-label="{{ lang._('Delete device') }}">
+                <span class="fa fa-fw fa-trash-o" aria-hidden="true"></span>
             </button>
         </td>
     </tr>
