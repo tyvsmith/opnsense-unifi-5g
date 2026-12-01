@@ -41,6 +41,9 @@ route.
 The plugin picks a public monitor target for each gateway. If you override a
 target in advanced mode, give each gateway a dedicated address.
 
+If your modem uses a different GRE IPv4 pair, select **Manual Override** in
+advanced mode and enter the two tunnel addresses in the same /31.
+
 ### Two modems (experimental)
 
 Enable **Allow multiple UniFi 5G devices** in advanced mode under

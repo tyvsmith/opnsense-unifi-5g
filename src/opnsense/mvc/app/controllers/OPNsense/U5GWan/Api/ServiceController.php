@@ -37,6 +37,8 @@ class ServiceController extends ApiControllerBase
                 'enabled' => $saved->configuredEnabled(),
                 'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
                 'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
+                'inner' => $creation['inner'] ?? $draft['inner'] ??
+                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ManagedWan::DEFAULT_INNER),
                 'draft' => $draft,
                 'gateways' => [],
                 'status' => $creation && $settings->shouldEnable($saved) ? gettext('Apply required') : gettext('Disabled'),
@@ -87,6 +89,7 @@ class ServiceController extends ApiControllerBase
             'allowMultiple' => $settings->multiple(),
             'networks' => $networks,
             'publicMonitors' => ManagedWan::publicMonitors(),
+            'defaultInner' => ManagedWan::DEFAULT_INNER,
             'nat4Error' => ManagedWan::natError($mode, false),
             'nat6Error' => ManagedWan::natError($mode, true),
         ];
@@ -123,7 +126,7 @@ class ServiceController extends ApiControllerBase
             return $this->error('description', gettext('Start with a letter and use up to 29 letters, numbers, or underscores.'));
         }
         $args[] = $description ?: '-';
-        return $this->applyManaged('u5gwan create ' . implode(' ', $args));
+        return $this->saveWan('create', $args, $modem);
     }
 
     public function updateAction(): array
@@ -153,7 +156,24 @@ class ServiceController extends ApiControllerBase
             return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));
         }
         $args[] = $modem;
-        return $this->applyManaged('u5gwan edit ' . implode(' ', $args));
+        return $this->saveWan('edit', $args, $modem);
+    }
+
+    private function saveWan(string $action, array $args, string $modem): array
+    {
+        $inner = ManagedWan::DEFAULT_INNER;
+        if ($this->request->getPost('tunnelMode') === 'manual') {
+            try {
+                $inner = ManagedWan::tunnelAddresses(
+                    trim((string) $this->request->getPost('tunnelLocal')),
+                    trim((string) $this->request->getPost('tunnelPeer')),
+                    $modem
+                );
+            } catch (\InvalidArgumentException $error) {
+                return $this->error($error->getCode() === 7 ? 'tunnelLocal' : 'tunnelPeer', $error->getMessage());
+            }
+        }
+        return $this->applyManaged("u5gwan $action " . implode(' ', array_merge($args, array_values($inner))));
     }
 
     public function applyAction(): array

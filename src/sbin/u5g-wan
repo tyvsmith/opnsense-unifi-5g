@@ -244,8 +244,9 @@ function withModemParent(Device $device, array $options): array
     return $options;
 }
 
-function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string $description): void
-{
+function provision(
+    string $modem, bool $ipv6, bool $nat, array $monitors, string $description, array $inner
+): void {
     $config = Config::getInstance()->lock();
     try {
         if (!(new Settings())->serviceEnabled()) {
@@ -254,7 +255,8 @@ function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string
         $parent = modemParent($modem);
         $devices = preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? ''));
         ManagedWan::stage(ManagedWan::proposal(
-            $modem, $parent, $ipv6, $nat, $devices, $monitors, __NAMESPACE__ . '\\hasHostRoute', $description
+            $modem, $parent, $ipv6, $nat, $devices, $monitors, __NAMESPACE__ . '\\hasHostRoute', $description,
+            inner: $inner
         ));
         $config->save();
     } finally {
@@ -268,7 +270,8 @@ function planCreation(Device $device, array $saved, array $monitors, bool $ipv6,
     return ManagedWan::proposal(
         $modem, modemParent($modem), $ipv6, $nat,
         preg_split('/\s+/', trim(shell_exec('/sbin/ifconfig -l') ?? '')),
-        $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id, $applying
+        $monitors, __NAMESPACE__ . '\hasHostRoute', $saved['description'], $device->id, $applying,
+        $saved['inner'] ?? ManagedWan::DEFAULT_INNER
     );
 }
 
@@ -433,11 +436,13 @@ function stageSettings(string $action, array $args): void
         } else {
             $device = $settings->device($args[1]);
             if ($action === 'edit') {
-                [, , $ipv6, $nat, $monitor4, $monitor6, $modem] = $args;
+                [, , $ipv6, $nat, $monitor4, $monitor6, $modem, $local, $peer] = $args;
+                $inner = ManagedWan::tunnelAddresses($local, $peer, $modem);
                 $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
-                    'monitor4' => $monitor4, 'monitor6' => $monitor6, 'modem' => $modem];
+                    'monitor4' => $monitor4, 'monitor6' => $monitor6, 'modem' => $modem, 'inner' => $inner];
                 if ($saved = $device->pendingCreate()) {
                     $saved['modem'] = $modem;
+                    $saved['inner'] = $inner;
                     $device->pendingCreate = json_encode(planCreation($device, $saved, [
                         'inet' => $monitor4, 'inet6' => $monitor6,
                     ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
@@ -578,8 +583,7 @@ function main(array $args): int
         return running() ? 0 : 1;
     }
     $expected = match ($action) {
-        'create' => 7,
-        'edit' => 7,
+        'create', 'edit' => 9,
         'set-enabled' => 3,
         'set-service', 'set-multiple', 'delete-managed' => 2,
         'boot', 'activate', 'remove', 'apply-managed' => 1,
@@ -620,11 +624,12 @@ function main(array $args): int
             return 0;
         }
         if ($action === 'create') {
-            [, $modem, $ipv6, $nat, $monitor4, $monitor6, $description] = $args;
+            [, $modem, $ipv6, $nat, $monitor4, $monitor6, $description, $local, $peer] = $args;
             provision(
                 $modem, $ipv6 === '1', $nat === '1',
                 ['inet' => $monitor4, 'inet6' => $monitor6],
-                $description === '-' ? '' : $description
+                $description === '-' ? '' : $description,
+                ManagedWan::tunnelAddresses($local, $peer, $modem)
             );
             echo "OK\n";
             return 0;
@@ -661,7 +666,7 @@ function main(array $args): int
                     continue;
                 }
                 // An existing floating probe state would bypass the new GRE-bound rules.
-                run(exec_safe('/sbin/pfctl -k %s -k %s', [ManagedWan::LOCAL, $monitor['target']]));
+                run(exec_safe('/sbin/pfctl -k %s -k %s', [$monitor['source'], $monitor['target']]));
             }
         }
         if ($current['leases'] || $current['monitors'] || $desired['leases'] || $desired['monitors'] || is_file(RUNTIME)) {
@@ -719,6 +724,8 @@ try {
                 3 => 'description',
                 4 => 'monitor4',
                 6 => 'monitor6',
+                7 => 'tunnelLocal',
+                8 => 'tunnelPeer',
                 default => '',
             },
         ], JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;

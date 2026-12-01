@@ -195,6 +195,8 @@ $(function () {
     function dialogState() {
         const expanded = advanced.hasClass('fa-toggle-on');
         const ipv6 = field('ipv6').is(':checked');
+        const manual = field('tunnelMode').val() === 'manual';
+        ['tunnelLocal', 'tunnelPeer'].forEach(name => field(name).closest('tr').toggle(expanded && manual));
         [4, 6].forEach(function (family) {
             const name = 'monitor' + family;
             const mode = field(name + '-mode');
@@ -202,7 +204,7 @@ $(function () {
             mode.closest('tr').toggle(visible);
             field(name).closest('tr').toggle(visible && mode.val() === 'single');
         });
-        ['description', 'ipv6', 'nat'].forEach(function (name) {
+        ['description', 'ipv6', 'nat', 'tunnelMode'].forEach(function (name) {
             field(name).closest('tr').toggle(expanded);
         });
         const error = natError();
@@ -218,6 +220,14 @@ $(function () {
         field('modem').typeahead('hide').val(row?.modem || '');
         suggestions = [];
         field('description').val(row?.wan || '').prop('readonly', edit);
+        const inner = row?.inner || settings.defaultInner;
+        field('tunnelLocal').val(inner['tunnel-local-addr']);
+        field('tunnelPeer').val(inner['tunnel-remote-addr']);
+        const builtIn = Object.keys(settings.defaultInner).every(key => inner[key] === settings.defaultInner[key]);
+        field('tunnelMode').empty().append(
+            new Option(page.data('unifi-default'), 'default'),
+            new Option(page.data('manual-override'), 'manual')
+        ).val(builtIn ? 'default' : 'manual').selectpicker('refresh');
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
         [4, 6].forEach(family => loadMonitor(family, row?.gateways[family]));
         $('#u5g-locked').toggleClass('hidden', !edit);
@@ -244,7 +254,11 @@ $(function () {
             field('nat').focus();
             return;
         }
-        const data = {modem: field('modem').val().trim()};
+        const data = {modem: field('modem').val().trim(), tunnelMode: field('tunnelMode').val()};
+        if (data.tunnelMode === 'manual') {
+            data.tunnelLocal = field('tunnelLocal').val().trim();
+            data.tunnelPeer = field('tunnelPeer').val().trim();
+        }
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
         for (const family of [4, 6]) {
             if (family === 6 && data.ipv6 === '0') {
@@ -278,12 +292,18 @@ $(function () {
                         showMonitorError(response.field, response.message);
                         return;
                     }
-                    const input = field(response.field);
+                    const useTunnelMode = ['tunnelLocal', 'tunnelPeer'].includes(response.field) &&
+                        field('tunnelMode').val() === 'default';
+                    const input = field(useTunnelMode ? 'tunnelMode' : response.field);
                     if (input.closest('[data-advanced="true"]').length && !advanced.hasClass('fa-toggle-on')) {
                         advanced.trigger('click');
                     }
                     handleFormValidation(form.attr('id'), {[input.attr('id')]: response.message});
-                    input.focus();
+                    if (useTunnelMode) {
+                        input.closest('.bootstrap-select').find('button.dropdown-toggle').focus();
+                    } else {
+                        input.focus();
+                    }
                 } else {
                     notify(modalError, response.message || page.data('failed'));
                 }
@@ -338,6 +358,11 @@ $(function () {
         confirmDelete(id);
     });
     field('ipv6').add(field('nat')).on('change', dialogState);
+    field('tunnelMode').on('change', function () {
+        clearFormValidation(form.attr('id'));
+        dialogState();
+    });
+    field('tunnelPeer').after($('#u5g-tunnel-warning'));
     [4, 6].forEach(function (family) {
         const name = 'monitor' + family;
         field(name + '-mode').on('change', function () {
@@ -364,6 +389,8 @@ $(function () {
 </script>
 
 <div id="u5g-settings"
+     data-unifi-default="{{ lang._('UniFi Default') }}"
+     data-manual-override="{{ lang._('Manual Override') }}"
      data-automatic="{{ lang._('Automatic') }}"
      data-single-host="{{ lang._('Single host') }}"
      data-public-dns="{{ lang._('Public DNS servers') }}"
@@ -490,4 +517,7 @@ $(function () {
 </div>
 <div id="u5g-dialog-error" class="alert alert-danger hidden" role="alert"></div>
 <div id="u5g-nat-error" class="alert alert-warning hidden" role="status"></div>
+<div id="u5g-tunnel-warning" class="text-warning">
+    <small>{{ lang._('Applying different GRE addresses briefly interrupts the 5G WAN.') }}</small>
+</div>
 {{ partial('layout_partials/base_dialog', ['fields':setupForm, 'id':'u5g-device-dialog', 'label':lang._('Add device')]) }}

@@ -12,6 +12,18 @@ function expect(bool $condition, string $message): void
 }
 
 $plan = ManagedWan::plan('192.0.2.30', 'opt1', true, true, 'hybrid', [], ['gre0'], ['opt1']);
+expect(ManagedWan::tunnelAddresses('100.127.126.3', '100.127.126.2', '192.0.2.30') === [
+    'tunnel-local-addr' => '100.127.126.3', 'tunnel-remote-addr' => '100.127.126.2',
+], 'Use a manual point-to-point pair');
+foreach ([['100.127.126.3', '100.127.126.4'], ['100.127.126.3', '100.127.126.3'],
+    ['192.0.2.31', '192.0.2.30'], ['224.0.0.1', '224.0.0.0']] as [$local, $peer]) {
+    try {
+        ManagedWan::tunnelAddresses($local, $peer, '192.0.2.30');
+        throw new RuntimeException('Accepted an invalid tunnel pair');
+    } catch (InvalidArgumentException $e) {
+        expect(in_array($e->getCode(), [7, 8], true), 'Report an endpoint field error');
+    }
+}
 expect($plan['device'] === 'gre1' && $plan['interface'] === 'opt2', 'Choose unused native names');
 expect(ManagedWan::modemPeer6('192.0.2.30') === 'fe80::5efe:c000:21e', 'Derive the modem link-local peer');
 

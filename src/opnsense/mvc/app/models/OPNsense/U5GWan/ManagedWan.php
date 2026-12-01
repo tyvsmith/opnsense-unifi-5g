@@ -13,6 +13,7 @@ class ManagedWan
 {
     public const LOCAL = '100.127.125.129';
     public const PEER = '100.127.125.128';
+    public const DEFAULT_INNER = ['tunnel-local-addr' => self::LOCAL, 'tunnel-remote-addr' => self::PEER];
     public const REFERENCED = 7;
     public const INTERFACE_DESCRIPTION_PATTERN = '/^[A-Za-z][A-Za-z0-9_]{0,28}$/D';
     private const MONITORS = [
@@ -39,21 +40,20 @@ class ManagedWan
         array $tunnels,
         array $devices,
         array $interfaces,
-        array $managedDevices = []
+        array $managedDevices = [],
+        array $inner = self::DEFAULT_INNER
     ): array {
         self::validateModem($modem);
+        $inner = self::tunnelAddresses($inner['tunnel-local-addr'], $inner['tunnel-remote-addr'], $modem);
         if (!in_array($parent, $interfaces, true)) {
             throw new InvalidArgumentException('The modem must be directly reachable through an assigned interface.');
         }
         foreach ($tunnels as $tunnel) {
-            $overlaps = array_intersect([self::LOCAL, self::PEER], [
-                $tunnel['tunnel-local-addr'] ?? '',
-                $tunnel['tunnel-remote-addr'] ?? '',
-            ]);
-            if (($tunnel['remote-addr'] ?? '') === $modem ||
-                ($overlaps && !in_array($tunnel['greif'] ?? '', $managedDevices, true))) {
+            if (($tunnel['remote-addr'] ?? '') === $modem) {
                 throw new InvalidArgumentException('Existing GRE matches the modem or uses its tunnel addresses. Review that tunnel in Interfaces → Devices → GRE before creating a new one.');
             }
+            self::checkInnerOverlap($inner, $tunnel,
+                !empty($tunnel['managed']) || in_array($tunnel['greif'] ?? '', $managedDevices, true));
             $devices[] = $tunnel['greif'];
         }
         if ($nat && ($error = self::natError($mode, $ipv6)) !== null) {
@@ -71,7 +71,46 @@ class ManagedWan
             'device' => "gre$index",
             'interface' => "opt$slot",
             'nat' => $nat,
+            'inner' => $inner,
         ];
+    }
+
+    public static function tunnelAddresses(string $local, string $peer, string $modem): array
+    {
+        foreach ([7 => $local, 8 => $peer] as $field => $address) {
+            if (!filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
+                preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $address) ||
+                $address === $modem) {
+                throw new InvalidArgumentException(gettext('Enter a usable tunnel IPv4 address distinct from the modem LAN address.'), $field);
+            }
+        }
+        if ((ip2long($local) ^ ip2long($peer)) !== 1) {
+            throw new InvalidArgumentException(gettext('Use two distinct IPv4 addresses in the same /31.'), 8);
+        }
+        return ['tunnel-local-addr' => $local, 'tunnel-remote-addr' => $peer];
+    }
+
+    private static function checkInnerOverlap(array $inner, array $tunnel, bool $managed): void
+    {
+        $other = array_intersect_key($tunnel, self::DEFAULT_INNER);
+        if (array_intersect($inner, $other) && (!$managed || $inner != $other)) {
+            throw new InvalidArgumentException(gettext('The tunnel addresses overlap another GRE tunnel.'), 7);
+        }
+    }
+
+    private static function checkConnectedNetworks(array $inner, array $interfaces, array $managedDevices): void
+    {
+        foreach (interfaces_addresses($interfaces) as $address) {
+            if ($address['family'] !== 'inet' || in_array($address['name'], $managedDevices, true) ||
+                empty($address['bits'])) {
+                continue;
+            }
+            foreach ($inner as $endpoint) {
+                if (ip_in_subnet($endpoint, $address['address'] . '/' . $address['bits'])) {
+                    throw new InvalidArgumentException(gettext('The tunnel addresses overlap a connected IPv4 network.'), 7);
+                }
+            }
+        }
     }
 
     public static function natError(string $mode, bool $ipv6): ?string
@@ -86,8 +125,7 @@ class ManagedWan
     public static function validateModem(string $modem): void
     {
         if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
-            preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $modem) ||
-            in_array($modem, [self::LOCAL, self::PEER], true)) {
+            preg_match('/^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)/', $modem)) {
             throw new InvalidArgumentException('Enter the modem’s LAN IPv4 address.', 1);
         }
     }
@@ -186,7 +224,8 @@ class ManagedWan
 
     public static function proposal(
         string $modem, string $parent, bool $ipv6, bool $nat, array $devices,
-        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null, bool $applying = false
+        array $monitors, callable $hasHostRoute, string $description = '', ?string $editing = null, bool $applying = false,
+        array $inner = self::DEFAULT_INNER
     ): array {
         $config = Config::getInstance()->object();
         $settings = new Settings();
@@ -203,14 +242,16 @@ class ManagedWan
             iterator_to_array($gre->gre->iterateItems())
         ));
         foreach ($staged as $other) {
-            $tunnels[] = ['remote-addr' => $other['modem'], 'greif' => ''];
+            $tunnels[] = ['remote-addr' => $other['modem'], 'greif' => '', 'managed' => true] +
+                ($other['inner'] ?? self::DEFAULT_INNER);
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
+        $interfaces = array_keys((array) $config->interfaces);
+        $managedDevices = array_map(static fn (Device $device) => $device->greInterface(), $managed);
         $plan = self::plan(
-            $modem, $parent, $ipv6, $nat, $mode,
-            $tunnels, $devices, array_keys((array) $config->interfaces),
-            array_map(static fn (Device $device) => $device->greInterface(), $managed)
+            $modem, $parent, $ipv6, $nat, $mode, $tunnels, $devices, $interfaces, $managedDevices, $inner
         );
+        self::checkConnectedNetworks($plan['inner'], $interfaces, $managedDevices);
         $descriptions = [];
         foreach ($config->interfaces->children() as $id => $assignment) {
             $descriptions[] = (string) $assignment->descr ?: strtoupper($id);
@@ -291,7 +332,20 @@ class ManagedWan
         }
         $modem = $options['modem'] ?? $tunnel['remote-addr'];
         self::validateModem($modem);
-        $endpoint = [];
+        $currentInner = array_intersect_key($tunnel, self::DEFAULT_INNER);
+        $inner = $options['inner'] ?? $currentInner;
+        $inner = self::tunnelAddresses($inner['tunnel-local-addr'], $inner['tunnel-remote-addr'], $modem);
+        $endpoint = array_diff_assoc($inner, $currentInner);
+        if ($endpoint) {
+            $managedDevices = array_map(static fn (Device $entry) => $entry->greInterface(), (new Settings())->devices());
+            foreach ((new Gre())->gre->iterateItems() as $other) {
+                $name = (string) $other->greif;
+                if ($name !== $tunnel['greif']) {
+                    self::checkInnerOverlap($inner, $other->getNodes(), in_array($name, $managedDevices, true));
+                }
+            }
+            self::checkConnectedNetworks($inner, array_keys((array) $config->interfaces), $managedDevices);
+        }
         if ($modem !== $tunnel['remote-addr']) {
             $parent = $options['parent'] ?? '';
             if ($parent === '' || $parent === $interface) {
@@ -302,7 +356,7 @@ class ManagedWan
                     throw new InvalidArgumentException('The modem address is already used by another GRE device.', 1);
                 }
             }
-            $endpoint = ['local-addr' => $parent, 'remote-addr' => $modem];
+            $endpoint += ['local-addr' => $parent, 'remote-addr' => $modem];
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         if ($options['nat'] && ($error = self::natError($mode, $options['ipv6'])) !== null) {
@@ -446,12 +500,10 @@ class ManagedWan
         $tunnel->setNodes([
             'local-addr' => $plan['parent'],
             'remote-addr' => $plan['modem'],
-            'tunnel-local-addr' => self::LOCAL,
-            'tunnel-remote-addr' => self::PEER,
             'tunnel-remote-net' => '31',
             'greif' => $plan['device'],
             'descr' => self::DESCRIPTION,
-        ]);
+        ] + ($plan['inner'] ?? self::DEFAULT_INNER));
         $gre->serializeToConfig();
         self::stageAssignment(
             $config->interfaces, $interface, $plan['device'], $plan['description'], array_key_first($plan['gateways'])
@@ -528,7 +580,7 @@ class ManagedWan
         if (!filter_var($target, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || !preg_match('/^gre[0-9]+$/D', $gre)) {
             return null;
         }
-        return ['target' => $target, 'device' => $gre];
+        return ['target' => $target, 'device' => $gre, 'source' => self::tunnel($device)['tunnel-local-addr']];
     }
 
     public static function assignment(string $device): ?string
