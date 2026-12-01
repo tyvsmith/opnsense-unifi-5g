@@ -162,6 +162,7 @@ class ServiceController extends ApiControllerBase
 
     private function applyManaged(string $command): array
     {
+        $this->throwReadOnly();
         $result = trim((new Backend())->configdRun($command));
         if ($result === 'OK') {
             return ['status' => 'ok'];
