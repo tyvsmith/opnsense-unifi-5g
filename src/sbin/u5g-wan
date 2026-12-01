@@ -248,7 +248,7 @@ function provision(string $modem, bool $ipv6, bool $nat, array $monitors, string
 {
     $config = Config::getInstance()->lock();
     try {
-        if (!ManagedWan::serviceEnabled()) {
+        if (!(new Settings())->serviceEnabled()) {
             throw new InvalidArgumentException('Enable UniFi 5G WAN before adding a device.');
         }
         $parent = modemParent($modem);
@@ -473,12 +473,12 @@ function stageSettings(string $action, array $args): void
     try {
         $settings = new Settings();
         if ($action === 'set-service') {
-            $settings->serviceEnabled = $args[1];
+            $settings->pendingServiceEnabled = ($args[1] === '1') === $settings->serviceEnabled(false) ? '' : $args[1];
         } elseif ($action === 'set-multiple') {
             if ($args[1] === '0' && count($settings->devices()) > 1) {
                 throw new InvalidArgumentException('Delete the second device before turning off multiple-device support.');
             }
-            $settings->allowMultiple = $args[1];
+            $settings->pendingAllowMultiple = ($args[1] === '1') === $settings->multiple(false) ? '' : $args[1];
         } else {
             $device = $settings->device($args[1]);
             if ($action === 'edit') {
@@ -495,13 +495,14 @@ function stageSettings(string $action, array $args): void
                     foreach ($plan['gateways'] as $family => $change) {
                         $options["monitor$family"] = $change['monitor'];
                     }
-                    $device->pendingOptions = json_encode($options, JSON_THROW_ON_ERROR);
+                    $changed = $plan['endpoint'] || $plan['gateways'] ||
+                        $options['ipv6'] !== $device->ipv6Enabled() || $options['nat'] !== $device->natEnabled();
+                    $device->pendingOptions = $changed ? json_encode($options, JSON_THROW_ON_ERROR) : '';
                 }
             } else {
-                $device->deviceEnabled = $args[2];
+                $device->pendingEnabled = ($args[2] === '1') === $device->configuredEnabled(false) ? '' : $args[2];
             }
         }
-        $settings->pendingApply = '1';
         $settings->serializeToConfig();
         $config->save();
     } finally {
@@ -552,7 +553,13 @@ function changeManagedWans(string $action, array $args, array &$current): array
         foreach ($current['monitors'] as ['target' => $target, 'device' => $gre]) {
             $before["$target $gre"] = [$target, '', $gre, true];
         }
-        $enabled = ManagedWan::serviceEnabled();
+        $enabled = $settings->serviceEnabled();
+        if ($action === 'apply-managed') {
+            // Keep Apply available if saving native objects succeeds but activation fails.
+            $settings->pendingApply = '1';
+            $settings->serviceEnabled = $enabled ? '1' : '0';
+            $settings->allowMultiple = $settings->multiple() ? '1' : '0';
+        }
         $selected = $action === 'delete-managed' ? [$settings->device($args[1])] : $settings->devices();
         foreach ($settings->devices() as $device) {
             $before += managedMonitorRoutes($device);
@@ -577,6 +584,9 @@ function changeManagedWans(string $action, array $args, array &$current): array
             }
             if ($action === 'apply-managed' && $options = $device->pendingOptions()) {
                 ManagedWan::applyOptions($settings, $device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
+            }
+            if ($action === 'apply-managed') {
+                $device->deviceEnabled = $device->configuredEnabled() ? '1' : '0';
             }
             $gre = ManagedWan::change($settings, $device, $effective);
             if (!$effective) {
@@ -711,7 +721,10 @@ function main(array $args): int
                 $settings = new Settings();
                 if ($action === 'apply-managed') {
                     $settings->pendingApply = '';
+                    $settings->pendingServiceEnabled = '';
+                    $settings->pendingAllowMultiple = '';
                     foreach ($settings->devices() as $device) {
+                        $device->pendingEnabled = '';
                         $device->pendingOptions = '';
                     }
                 }

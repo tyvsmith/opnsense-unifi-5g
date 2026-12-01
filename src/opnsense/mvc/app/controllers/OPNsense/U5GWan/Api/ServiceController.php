@@ -18,7 +18,7 @@ class ServiceController extends ApiControllerBase
         $backend = new Backend();
         $rows = [];
         $networks = [];
-        $enabled = ManagedWan::serviceEnabled();
+        $enabled = $settings->serviceEnabled();
         $diagnostics = [];
         if (array_filter($settings->devices(), static fn ($device) => $device->appliedEnabled())) {
             $diagnostics = json_decode($backend->configdRun('u5gwan diagnostics'), true) ?? [];
@@ -75,7 +75,7 @@ class ServiceController extends ApiControllerBase
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         return [
             'enabled' => $enabled,
-            'pendingApply' => (string) $settings->pendingApply === '1',
+            'pendingApply' => $settings->hasPendingChanges(),
             'rows' => $rows,
             'allowMultiple' => $settings->multiple(),
             'networks' => $networks,

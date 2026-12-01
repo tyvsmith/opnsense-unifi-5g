@@ -33,9 +33,10 @@ final class Device
         return ManagedWan::assignment($this->greInterface());
     }
 
-    public function configuredEnabled(): bool
+    public function configuredEnabled(bool $includePending = true): bool
     {
-        return $this->deviceEnabled !== '' ? $this->deviceEnabled === '1' : $this->appliedEnabled();
+        $enabled = $includePending && $this->pendingEnabled !== '' ? $this->pendingEnabled : $this->deviceEnabled;
+        return $enabled !== '' ? $enabled === '1' : $this->appliedEnabled();
     }
 
     public function appliedEnabled(): bool

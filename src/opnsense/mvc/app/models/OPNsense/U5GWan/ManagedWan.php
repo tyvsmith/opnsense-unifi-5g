@@ -286,7 +286,9 @@ class ManagedWan
             $monitor = $saved !== '' && @inet_pton($saved) === @inet_pton($target) ? $saved :
                 self::monitor($family, $target, $reserved, $hasHostRoute);
             if ($item !== null) {
-                $changes[$family] = ['id' => $id, 'monitor' => $monitor];
+                if ($monitor !== $saved) {
+                    $changes[$family] = ['id' => $id, 'monitor' => $monitor];
+                }
                 continue;
             }
 
@@ -361,7 +363,6 @@ class ManagedWan
         $settings->iaid = (string) $iaid;
         $settings->pendingCreate = json_encode($plan, JSON_THROW_ON_ERROR);
         $settings->deviceEnabled = '1';
-        $model->pendingApply = '1';
         $model->serializeToConfig();
     }
 
@@ -396,7 +397,6 @@ class ManagedWan
 
         $settings->natEnabled = $plan['nat'] ? '1' : '0';
         $settings->ipv6Enabled = $plan['ipv6'] ? '1' : '0';
-        $model->pendingApply = '1';
         // Native model fields only accept enabled assignments while building the objects.
         unset($config->interfaces->$interface->enable);
         $settings->pendingCreate = '';
@@ -469,13 +469,6 @@ class ManagedWan
             }
         }
         return null;
-    }
-
-    public static function serviceEnabled(): bool
-    {
-        $settings = new Settings();
-        $enabled = (string) $settings->serviceEnabled;
-        return $enabled !== '' ? $enabled === '1' : $settings->devices() !== [];
     }
 
     public static function enabledAssignment(string $device): ?string

@@ -196,7 +196,7 @@ $(function () {
         clearFormValidation(form.attr('id'));
         dialog.find('.modal-title').text(page.data(edit ? 'edit-title' : 'add-title'));
         dialog.find('.model-header-icon').toggleClass('fa-plus', !edit).toggleClass('fa-pencil', edit);
-        if (advanced.hasClass('fa-toggle-on') !== edit) {
+        if (advanced.hasClass('fa-toggle-on')) {
             advanced.trigger('click');
         }
         dialogState();
@@ -398,9 +398,9 @@ $(function () {
         <td class="u5g-address"></td>
         <td class="u5g-status"></td>
         <td>
-            <button type="button" class="btn btn-xs btn-default u5g-edit"
+            <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-edit u5g-edit"
                     title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
-                <i class="fa fa-fw fa-pencil"></i>
+                <span class="fa fa-fw fa-pencil" aria-hidden="true"></span>
             </button>
         </td>
     </tr>

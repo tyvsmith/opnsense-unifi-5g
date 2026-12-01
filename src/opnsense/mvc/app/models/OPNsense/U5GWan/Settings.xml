@@ -9,6 +9,8 @@
             <default>0</default>
             <Required>Y</Required>
         </allowMultiple>
+        <pendingServiceEnabled type="TextField"/>
+        <pendingAllowMultiple type="TextField"/>
         <pendingApply type="TextField"/>
         <overlappingGre type="BooleanField"/>
         <pendingMonitorRoutes type="TextField"/>
@@ -18,6 +20,7 @@
                 <deviceEnabled type="TextField">
                     <Mask>/^[01]$/D</Mask>
                 </deviceEnabled>
+                <pendingEnabled type="TextField"/>
                 <ipv6Enabled type="TextField"/>
                 <natEnabled type="TextField"/>
                 <pendingOptions type="TextField"/>
