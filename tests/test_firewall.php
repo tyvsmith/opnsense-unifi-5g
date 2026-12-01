@@ -50,7 +50,6 @@ namespace OPNsense\U5GWan {
 
     class Settings
     {
-        public static array $saved = [];
         public static bool $natEnabled = true;
 
         public function devices(): array
@@ -62,16 +61,6 @@ namespace OPNsense\U5GWan {
     class Device
     {
 
-        public function __get(string $name): string
-        {
-            return Settings::$saved[$name] ?? '';
-        }
-
-        public function usesSavedNat(): bool
-        {
-            return Settings::$saved !== [];
-        }
-
         public function ipv6Enabled(): bool
         {
             return true;
@@ -79,7 +68,7 @@ namespace OPNsense\U5GWan {
 
         public function leaseTable(): string
         {
-            return $this->managedAlias ?: '__u5g_opt9_lease';
+            return '__u5g_opt9_lease';
         }
 
         public function natEnabled(): bool
@@ -112,18 +101,15 @@ namespace {
     }
 
     foreach ([
-        ['advanced', true, [], [['__u5g_opt9_lease', true]], ['inet', 'inet6']],
-        ['advanced', true, ['managedNat4' => 'v4-rule'], [['__u5g_opt9_lease', true]], ['inet6']],
-        ['advanced', true, ['managedNat6' => 'v6-rule', 'managedAlias' => 'U5G_OPT9_LEASE'], [], ['inet']],
-        ['hybrid', true, [], [['__u5g_opt9_lease', true]], ['inet6']],
-        ['advanced', false, [], [['__u5g_opt9_lease', true]], []],
-    ] as [$mode, $natEnabled, $saved, $tables, $families]) {
-        Settings::$saved = $saved;
+        ['advanced', true, [['__u5g_opt9_lease', true]], ['inet', 'inet6']],
+        ['hybrid', true, [['__u5g_opt9_lease', true]], ['inet6']],
+        ['advanced', false, [['__u5g_opt9_lease', true]], []],
+    ] as [$mode, $natEnabled, $tables, $families]) {
         Settings::$natEnabled = $natEnabled;
         $firewall = new Plugin();
         u5g_wan_firewall($firewall);
         if ($firewall->tables !== $tables || array_keys($firewall->rules) !== $families) {
-            throw new RuntimeException('Source NAT ownership suppressed an unrelated family or its lease table.');
+            throw new RuntimeException('Unexpected Source NAT rules or lease table.');
         }
         if (isset($firewall->rules['inet6']) && $firewall->rules['inet6']['target'] !== '<__u5g_opt9_lease>') {
             throw new RuntimeException('Generated IPv6 Source NAT does not use the lease table.');

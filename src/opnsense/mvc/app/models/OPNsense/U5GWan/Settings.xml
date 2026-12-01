@@ -26,18 +26,9 @@
                 <managedGateway type="TextField">
                     <Mask>/^[a-f0-9-]{36}$/D</Mask>
                 </managedGateway>
-                <managedAlias type="TextField">
-                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
-                </managedAlias>
                 <managedGateway4 type="TextField">
                     <Mask>/^[a-f0-9-]{36}$/D</Mask>
                 </managedGateway4>
-                <managedNat4 type="TextField">
-                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
-                </managedNat4>
-                <managedNat6 type="TextField">
-                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
-                </managedNat6>
             </device>
         </devices>
     </items>

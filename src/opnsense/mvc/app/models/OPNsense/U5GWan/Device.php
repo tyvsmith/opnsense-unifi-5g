@@ -3,7 +3,6 @@
 namespace OPNsense\U5GWan;
 
 use OPNsense\Base\FieldTypes\BaseField;
-use OPNsense\Firewall\Alias;
 use OPNsense\Routing\Gateways;
 
 final class Device
@@ -31,33 +30,20 @@ final class Device
         )?->name ?? '');
     }
 
-    public function usesSavedNat(): bool
-    {
-        return (string) $this->managedAlias !== '' || (string) $this->managedNat4 !== '' ||
-            (string) $this->managedNat6 !== '';
-    }
-
     public function leaseTable(): string
     {
-        if ((string) $this->managedAlias !== '') {
-            $alias = (new Alias())->getNodeByReference('aliases.alias.' . (string) $this->managedAlias);
-            return (string) ($alias?->type ?? '') === 'external' && (string) $alias->enabled === '1'
-                ? (string) $alias->name : '';
-        }
         $interface = ManagedWan::assignment(ManagedWan::device($this)) ?? '';
         return preg_match('/^opt[0-9]+$/D', $interface) ? "__u5g_{$interface}_lease" : '';
     }
 
     public function ipv6Enabled(): bool
     {
-        return (string) $this->ipv6Enabled !== '' ? (string) $this->ipv6Enabled === '1' :
-            (string) $this->managedGateway !== '';
+        return $this->ipv6Enabled === '1';
     }
 
     public function natEnabled(): bool
     {
-        return (string) $this->natEnabled !== '' ? (string) $this->natEnabled === '1' :
-            (string) $this->managedNat4 !== '' || (string) $this->managedNat6 !== '';
+        return $this->natEnabled === '1';
     }
 
     public function pendingOptions(): array

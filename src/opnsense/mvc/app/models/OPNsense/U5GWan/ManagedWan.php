@@ -5,8 +5,6 @@ namespace OPNsense\U5GWan;
 use InvalidArgumentException;
 use OPNsense\Base\FieldTypes\InterfaceField;
 use OPNsense\Core\Config;
-use OPNsense\Firewall\Alias;
-use OPNsense\Firewall\Filter;
 use OPNsense\Interfaces\Gre;
 use OPNsense\Routing\Gateways;
 use OPNsense\Unbound\Unbound;
@@ -499,16 +497,7 @@ class ManagedWan
 
     public static function enabled(Device $device): bool
     {
-        $interface = self::enabledAssignment(self::device($device));
-        if ($interface === null) {
-            return false;
-        }
-        $config = Config::getInstance()->object();
-        if ($device->managedGateway4 === '' && isset($config->OPNsense->U5GWan->enabled)) {
-            $name = (string) $config->interfaces->$interface->gateway;
-            return isset((new Gateways())->gatewaysIndexedByName()[$name]);
-        }
-        return true;
+        return self::enabledAssignment(self::device($device)) !== null;
     }
 
     public static function enabledAssignment(string $device): ?string
@@ -538,47 +527,13 @@ class ManagedWan
         }
 
         $gateways = new Gateways();
-        $aliases = new Alias();
-        $filter = new Filter();
-        $objects = [
-            'managedGateway4' => [$gateways, 'gateway_item'],
-            'managedGateway' => [$gateways, 'gateway_item'],
-            'managedAlias' => [$aliases, 'aliases.alias'],
-            'managedNat4' => [$filter, 'snatrules.rule'],
-            'managedNat6' => [$filter, 'snatrules.rule'],
-        ];
-
-        // The initial managed setup already saved the GRE, IPv6 gateway and
-        // alias UUIDs. Resolve its IPv4 gateway and NAT rules from its assignment.
-        if ($interface !== null && $settings->managedGateway4 === '' && isset($config->OPNsense->U5GWan->enabled)) {
-            $name = (string) $config->interfaces->$interface->gateway;
-            foreach ($gateways->gateway_item->iterateItems() as $id => $gateway) {
-                if ((string) $gateway->name === $name && (string) $gateway->interface === $interface &&
-                    (string) $gateway->ipprotocol === 'inet' && (string) $gateway->descr === self::DESCRIPTION) {
-                    $settings->managedGateway4 = $id;
-                }
-            }
-            foreach ($filter->snatrules->rule->iterateItems() as $id => $rule) {
-                $family = (string) $rule->ipprotocol;
-                $target = $family === 'inet6' ? $settings->leaseTable() : '';
-                if ((string) $rule->interface === $interface && (string) $rule->description === self::DESCRIPTION &&
-                    (string) $rule->source_net === '(self)' && (string) $rule->source_not === '1' &&
-                    (string) $rule->target === $target && in_array($family, ['inet', 'inet6'], true)) {
-                    $field = $family === 'inet6' ? 'managedNat6' : 'managedNat4';
-                    if ((string) $settings->$field !== '') {
-                        throw new InvalidArgumentException('Multiple Source NAT rules match the saved 5G WAN.');
-                    }
-                    $settings->$field = $id;
-                }
-            }
-        }
-
+        $gatewayFields = ['managedGateway4', 'managedGateway'];
         $owned = [$greId];
         $names = array_filter([$interface, $device]);
         $nodes = [];
-        foreach ($objects as $field => [$owner, $path]) {
+        foreach ($gatewayFields as $field) {
             $id = (string) $settings->$field;
-            $node = $id !== '' ? $owner->getNodeByReference("$path.$id") : null;
+            $node = $id !== '' ? $gateways->getNodeByReference("gateway_item.$id") : null;
             if ($node !== null) {
                 $nodes[$field] = $node;
                 $owned[] = $id;
@@ -610,123 +565,23 @@ class ManagedWan
                 unset($config->interfaces->$interface->enable);
             }
         }
-        $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
         foreach ($nodes as $field => $node) {
-            [$owner, $path] = $objects[$field];
             if ($enabled === null) {
-                $owner->getNodeByReference($path)->del((string) $settings->$field);
-            } elseif (str_starts_with($field, 'managedGateway')) {
-                $node->disabled = $enabled && ($field !== 'managedGateway' || $settings->ipv6Enabled()) ? '0' : '1';
-            } elseif (str_starts_with($field, 'managedNat')) {
-                $allowed = $field === 'managedNat6' ?
-                    $settings->ipv6Enabled() && in_array($mode, ['advanced', 'hybrid'], true) : $mode === 'advanced';
-                $node->enabled = $enabled && $settings->natEnabled() && $allowed ? '1' : '0';
+                $gateways->gateway_item->del($settings->$field);
+            } else {
+                $node->disabled = $enabled && ($field === 'managedGateway4' || $settings->ipv6Enabled()) ? '0' : '1';
             }
         }
         if ($enabled === null) {
             $gre->gre->del($greId);
             $gre->serializeToConfig();
             $model->devices->device->del($settings->id);
-            if (isset($nodes['managedAlias'])) {
-                $aliases->serializeToConfig();
-            }
         }
-        if (isset($nodes['managedGateway4']) || isset($nodes['managedGateway'])) {
+        if ($nodes) {
             $gateways->serializeToConfig();
-        }
-        if (isset($nodes['managedNat4']) || isset($nodes['managedNat6'])) {
-            $filter->serializeToConfig();
         }
         $model->serializeToConfig();
         return $device;
-    }
-
-    public static function migrateSavedNat(Settings $model, Device $device): bool
-    {
-        $settings = $device;
-        if (!$settings->usesSavedNat()) {
-            return false;
-        }
-
-        $config = Config::getInstance()->object();
-        $interface = self::assignment(self::device($device));
-        if ($interface === null) {
-            throw new InvalidArgumentException('The saved Source NAT rules have no managed interface.');
-        }
-        $mode = (string) $config->nat?->outbound?->mode;
-        $enabled = self::enabled($device);
-        $natEnabled = $settings->natEnabled();
-        $aliases = new Alias();
-        $filter = new Filter();
-        $owned = [];
-        $rules = [];
-        $aliasId = (string) $settings->managedAlias;
-        $alias = '';
-        if ($aliasId !== '') {
-            $item = $aliases->getNodeByReference("aliases.alias.$aliasId");
-            $alias = strtoupper("U5G_{$interface}_LEASE");
-            self::checkGeneratedObject($aliases->aliases->alias, $item, [
-                'name' => $alias, 'type' => 'external', 'enabled' => '1', 'description' => self::DESCRIPTION,
-            ], 'lease alias');
-            $owned[] = $aliasId;
-        }
-
-        foreach (['managedNat4' => 'inet', 'managedNat6' => 'inet6'] as $field => $family) {
-            $id = (string) $settings->$field;
-            if ($id === '') {
-                continue;
-            }
-            $ipv6 = $family === 'inet6';
-            if ($ipv6 && $alias === '') {
-                throw new InvalidArgumentException('The saved IPv6 Source NAT rule has no managed lease alias.');
-            }
-            $allowed = $ipv6 ? $settings->ipv6Enabled() && in_array($mode, ['advanced', 'hybrid'], true) :
-                $mode === 'advanced';
-            self::checkGeneratedObject($filter->snatrules->rule, $filter->getNodeByReference("snatrules.rule.$id"), [
-                'enabled' => $enabled && $natEnabled && $allowed ? '1' : '0',
-                'interface' => $interface, 'ipprotocol' => $family,
-                'source_net' => '(self)', 'source_not' => '1', 'target' => $ipv6 ? $alias : '',
-                'description' => self::DESCRIPTION,
-            ], 'Source NAT rule');
-            $rules[] = $id;
-            $owned[] = $id;
-        }
-        if ($alias !== '') {
-            self::checkReferences($config, [$alias], $owned, null);
-        }
-
-        foreach ($rules as $id) {
-            $filter->snatrules->rule->del($id);
-        }
-        if ($rules) {
-            $filter->serializeToConfig();
-        }
-        if ($aliasId !== '') {
-            $aliases->aliases->alias->del($aliasId);
-            $aliases->serializeToConfig();
-        }
-        $settings->natEnabled = $natEnabled ? '1' : '0';
-        $settings->managedAlias = $settings->managedNat4 = $settings->managedNat6 = '';
-        $model->serializeToConfig();
-        return true;
-    }
-
-    private static function checkGeneratedObject($items, $item, array $fields, string $name): void
-    {
-        $default = $items->Add();
-        $default->setNodes($fields);
-        $expected = $default->getNodes();
-        $saved = $item?->getNodes() ?? [];
-        foreach ($default->iterateItems() as $key => $field) {
-            // Sequence is assigned by OPNsense. PF counters and display fields are volatile.
-            if ($key === 'sequence' || $field->getInternalIsVolatile()) {
-                unset($saved[$key], $expected[$key]);
-            }
-        }
-        $items->del((string) $default->getAttribute('uuid'));
-        if ($saved !== $expected) {
-            throw new InvalidArgumentException("The saved 5G WAN $name was changed or is missing. Review it before migrating.");
-        }
     }
 
     private static function checkReferences(

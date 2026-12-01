@@ -100,13 +100,11 @@ prefix with Router Advertisements. The modem provides a single WAN address
 
 ## Upgrade, roll back, or remove
 
-Upgrades replace the old saved Source NAT rules and lease alias when they
-match the original plugin configuration and the alias has no other references.
-Compare the order of any overlapping rules before upgrading. Remaining saved
-rules take precedence over the new generated rules, even if they followed the
-old plugin rules in the Source NAT grid.
-If the upgrade reports a conflict, it keeps the saved objects active. Resolve
-the reported conflict before retrying the package install.
+The current single-device configuration migrates to the device list on upgrade.
+It keeps the existing interface, gateways, and DHCPv6 identity. For a version
+that creates saved Source NAT rules or a firewall alias, remove references to the
+old device and delete its setup using the old version. Uninstall it, install the
+new package, and set up the modem again.
 
 Export the OPNsense configuration and keep the previous package. Upgrade with
 `pkg add ./<new-package>.pkg`. To roll back, reinstall the previous compatible

@@ -153,9 +153,12 @@ function retireLeaseTable(string $name): void
     }
 }
 
-function reconcile(array $current, array $desired, bool $pin = true): void
+function reconcile(array $current, array $desired, bool $startObserver = true): void
 {
     $leases = $desired['leases'];
+    if ($current !== $desired && running()) {
+        run(SERVICE . ' stop');
+    }
     $merged = '/var/etc/dhcp6c.conf';
     $before = is_file($merged) ? file_get_contents($merged) : false;
     $repairLease = false;
@@ -197,11 +200,11 @@ function reconcile(array $current, array $desired, bool $pin = true): void
             }
         }
     }
-    if ($pin && $desired['monitors']) {
+    if ($startObserver && $desired['monitors']) {
         run('/usr/local/libexec/u5g-wan/lease-event pin');
     }
     if ($leases || $desired['monitors']) {
-        if (!running()) {
+        if ($startObserver && !running()) {
             run(SERVICE . ' start');
         }
     } else {
@@ -434,7 +437,7 @@ function diagnostics(Device $settings): array
         'available' => true, 'device' => $device,
         'configured' => !empty($details['tunnel']) && in_array('up', $details['flags'] ?? [], true),
         'enabled' => $enabled, 'observer' => $observer, 'address' => $address, 'lifetime' => $lifetime,
-        'aliasReady' => $aliasReady, 'savedNat' => $settings->usesSavedNat(), 'gateways' => $monitors,
+        'aliasReady' => $aliasReady, 'gateways' => $monitors,
     ];
 }
 
@@ -490,21 +493,22 @@ function desiredRuntime(): array
 
 function changeManagedWans(string $action, array $args, array &$current): array
 {
-    $settings = new Settings();
-    $selected = $action === 'delete-managed' ? [$settings->device($args[1])] : $settings->devices();
-    $remaining = $current;
-    foreach ($selected as $device) {
-        if ($action === 'apply-managed' && ManagedWan::serviceEnabled() && ManagedWan::deviceEnabled($device)) {
-            continue;
+    if ($action !== 'apply-managed') {
+        // Deletion removes the native assignment needed to withdraw its lease.
+        // Apply keeps assignments, so it can validate and save before touching live leases.
+        $settings = new Settings();
+        $selected = $action === 'delete-managed' ? [$settings->device($args[1])] : $settings->devices();
+        $remaining = $current;
+        foreach ($selected as $device) {
+            if ($action === 'delete-managed') {
+                ManagedWan::change($settings, $device, null, checkOnly: true);
+            }
+            unset($remaining['leases'][ManagedWan::assignment(ManagedWan::device($device))]);
         }
-        if ($action === 'delete-managed') {
-            ManagedWan::change($settings, $device, null, checkOnly: true);
+        if ($remaining['leases'] !== $current['leases']) {
+            reconcile($current, $remaining, startObserver: false);
+            $current = $remaining;
         }
-        unset($remaining['leases'][ManagedWan::assignment(ManagedWan::device($device))]);
-    }
-    if ($remaining['leases'] !== $current['leases']) {
-        reconcile($current, $remaining, pin: false);
-        $current = $remaining;
     }
     $config = Config::getInstance()->lock();
     $offline = [];
@@ -598,27 +602,13 @@ function main(array $args): int
     try {
         $current = readRuntime();
         $settings = new Settings();
-        $migrated = [];
         if ($action === 'activate') {
+            $old = Config::getInstance()->object()->OPNsense->U5GWan;
+            if ((string) $old->managedGre !== '' && !$settings->devices()) {
+                throw new RuntimeException('UniFi 5G WAN setup could not be migrated. Restore the previous package to remove the old setup, then reinstall.');
+            }
             if (running()) {
                 run(SERVICE . ' stop');
-            }
-            $config = Config::getInstance()->lock();
-            try {
-                $settings = new Settings();
-                foreach ($settings->devices() as $device) {
-                    $oldTable = $device->managedAlias !== '' ? $device->leaseTable() : '';
-                    try {
-                        if (ManagedWan::migrateSavedNat($settings, $device)) {
-                            $migrated[] = $oldTable;
-                            $config->save();
-                        }
-                    } catch (InvalidArgumentException $error) {
-                        fwrite(STDERR, "UniFi 5G WAN kept its saved rules: " . $error->getMessage() . PHP_EOL);
-                    }
-                }
-            } finally {
-                $config->unlock();
             }
         }
         if ($action === 'remove' && !$settings->devices() && !$current['leases'] && !$current['monitors'] &&
@@ -652,7 +642,7 @@ function main(array $args): int
                 }
             }
         }
-        if ($migrated || $updateRouting ||
+        if ($updateRouting ||
             ($action === 'activate' && array_filter($settings->devices(), ManagedWan::enabled(...)))) {
             reloadFilter();
         }
@@ -672,9 +662,6 @@ function main(array $args): int
         }
         if ($current['leases'] || $current['monitors'] || $desired['leases'] || $desired['monitors'] || is_file(RUNTIME)) {
             reconcile($current, $desired);
-        }
-        foreach (array_filter($migrated) as $oldTable) {
-            retireLeaseTable($oldTable);
         }
         if ($updateRouting) {
             run('/usr/local/etc/rc.routing_configure');

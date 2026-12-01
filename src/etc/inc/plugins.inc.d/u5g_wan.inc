@@ -65,7 +65,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
     }
 
     $table = $settings->ipv6Enabled() ? $settings->leaseTable() : '';
-    if ($table !== '' && (string) $settings->managedAlias === '') {
+    if ($table !== '') {
         $fw->registerTable($table, true);
     }
     if (!$settings->natEnabled()) {
@@ -81,10 +81,10 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
         'descr' => 'UniFi 5G Max Source NAT',
     ];
     // Match after saved rules (50/100) and before native automatic rules (200).
-    if ($mode === 'advanced' && (string) $settings->managedNat4 === '') {
+    if ($mode === 'advanced') {
         $fw->registerSourceNatRule(150, $rule + ['ipprotocol' => 'inet'] +
             ($monitor ? ['target' => ManagedWan::LOCAL] : []));
-    } elseif ($monitor && (string) $settings->managedNat4 === '') {
+    } elseif ($monitor) {
         // PF may omit the duplicate address from the second GRE's dynamic
         // table. Keep the native network and IPsec port scopes with a literal target.
         $networks = filter_auto_source_nat($fw)[$interface] ?? [];
@@ -103,7 +103,7 @@ function u5g_wan_device_rules(Plugin $fw, Device $settings): void
             }
         }
     }
-    if ($table !== '' && (string) $settings->managedNat6 === '' && in_array($mode, ['advanced', 'hybrid'], true)) {
+    if ($table !== '' && in_array($mode, ['advanced', 'hybrid'], true)) {
         $fw->registerSourceNatRule(150, $rule + [
             'ipprotocol' => 'inet6',
             'target' => "<$table>",
