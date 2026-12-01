@@ -1,26 +1,37 @@
 # UniFi 5G Max WAN for OPNsense
 
-Use a LAN-connected UniFi 5G Max as an IPv4 or dual-stack WAN. OPNsense
-controls primary WAN selection, failover, and policy routing.
+Use a LAN-connected UniFi 5G Max as an IPv4 or dual-stack WAN. This independent
+plugin creates the GRE interface and gateways and manages the IPv6 lease.
+Configure WAN selection, failover, and policy routing in OPNsense.
 
 ## Requirements
 
-- OPNsense 26.7.10 Community Edition on amd64
-- a UniFi 5G Max with active cellular service and LAN GRE provisioned in UniFi Network
-- a reserved modem LAN IPv4 address directly reachable on an assigned OPNsense interface
+- OPNsense Community Edition 26.7.10 on amd64 is the tested target.
+- An adopted UniFi 5G Max with active cellular service and LAN GRE already set up
+  in UniFi Network. The plugin configures the OPNsense end of the tunnel. See
+  [Ubiquiti’s LAN-connected backup setup](https://help.ui.com/hc/en-us/articles/29887153953559-UniFi-5G-and-LTE-Backup-Best-Practices).
+- A reserved modem LAN IPv4 address directly reachable from an assigned
+  OPNsense interface.
+
+The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
+`100.127.125.129/31` and the modem uses `100.127.125.128`. If you already
+configured this GRE manually, remove its references and delete it before adding
+the device to the plugin.
 
 ## Install
 
-Download the package and `SHA256SUMS` from the
-[prerelease builds](https://github.com/tyvsmith/opensense-unifi-5g-max/actions/workflows/package-prerelease.yml).
-On OPNsense, verify the checksum and install the package.
+Sign in to GitHub and open the latest successful
+[prerelease build](https://github.com/tyvsmith/opensense-unifi-5g-max/actions/workflows/package-prerelease.yml)
+from `main`. Download the ZIP under **Artifacts** and copy the extracted
+`.pkg` and `SHA256SUMS` to their own directory on OPNsense. From that directory,
+verify the checksum and install:
 
 ```sh
-sha256sum -c SHA256SUMS
-pkg add ./os-u5g-wan-*.pkg
+sha256sum -c SHA256SUMS && pkg add ./os-u5g-wan-*.pkg
 ```
 
-Run these commands in the extracted artifact directory with one package file.
+Each artifact contains one package. If the artifact has expired, follow the
+[build instructions](docs/development.md).
 
 ## Set up the WAN
 
@@ -31,19 +42,14 @@ Run these commands in the extracted artifact directory with one package file.
 3. Save the device and click **Apply**. IPv6 and Source NAT default to on. **Advanced mode**
    lets you turn either off or set interface, gateway, and monitor values.
    Blank names use `WAN_U5G` with `_V4` or `_V6` for the gateways.
-4. Configure routing or failover in OPNsense and verify from a client routed
-   through 5G.
+4. Check the gateways under **System → Gateways → Status**. For failover,
+   configure an [OPNsense gateway group and LAN firewall rule](https://docs.opnsense.org/manual/how-tos/multiwan.html).
+   Verify traffic from a client routed through 5G.
 
-The plugin picks an unused public monitor
-address for each enabled IP family. It checks gateway monitors, host routes,
-system DNS, and enabled Unbound forwarders. The address pool comes from
+With monitor fields blank, the plugin selects a public ICMP target for each
+enabled IP family. Reserve those addresses for their gateways. The pool comes from
 [OPNsense's public resolver table](https://docs.opnsense.org/manual/unbound.html#dns-over-tls)
 and the [AdGuard provider catalog](https://github.com/AdguardTeam/KnowledgeBaseDNS/blob/master/docs/general/dns-providers.md).
-
-The modem LAN address is the outer GRE peer. Inside the tunnel, OPNsense uses
-`100.127.125.129/31` and the modem uses `100.127.125.128`. These addresses must
-match the modem's GRE configuration and must be free in your network.
-Remove a matching existing tunnel and its references before setup.
 
 ### Two modems (experimental)
 
@@ -73,15 +79,16 @@ UniFi 5G Max modems have yet to be tested together.
 
 | OPNsense mode | IPv4 through 5G | IPv6 through 5G |
 | --- | --- | --- |
-| Automatic | OPNsense generates NAT | Switch to Hybrid for plugin-managed NAT66 |
-| Hybrid | OPNsense generates NAT | The plugin can add NAT66 |
-| Manual | The plugin can add IPv4 NAT | The plugin can add NAT66 |
+| Automatic | OPNsense generates NAT | Set Hybrid for plugin-managed NAT66, or disable IPv6 in the plugin |
+| Hybrid | OPNsense generates NAT | The plugin adds NAT66 when Source NAT is enabled |
+| Manual | The plugin adds IPv4 NAT when Source NAT is enabled | The plugin adds NAT66 when Source NAT is enabled |
 
 Set the mode under **Firewall → NAT → Source NAT**. The plugin’s **Source NAT**
-checkbox controls its rules for forwarded traffic. OPNsense continues generating
-IPv4 rules in Automatic and Hybrid modes. The plugin registers its rules and
-IPv6 lease table on firewall reload. Create narrower overrides in the Source
-NAT grid. OPNsense evaluates saved rules before the plugin's rules.
+checkbox controls the rules the plugin adds for forwarded traffic. OPNsense
+generates IPv4 rules in Automatic and Hybrid modes. With two modems and
+**Source NAT** enabled, the plugin adds IPv4 rules that use the shared GRE
+address directly. OPNsense evaluates saved Source NAT rules before the
+plugin’s rules.
 
 The modem-facing network and your other WAN can be IPv4-only. The IPv6 lease
 travels inside GRE. For LAN clients to use 5G IPv6, enable IPv6 forwarding in
@@ -98,20 +105,17 @@ prefix with Router Advertisements. The modem provides a single WAN address
   then check the lease table in the active firewall ruleset.
 - Use **Apply** to retry a saved device if setup fails during activation.
 
+When reporting an issue, include the OPNsense and plugin versions, modem
+firmware, IPv4 or IPv6 symptoms, and gateway status. Remove public addresses
+and credentials from logs or screenshots.
+
 ## Upgrade, roll back, or remove
 
-The current single-device configuration migrates to the device list on upgrade.
-It keeps the existing interface, gateways, and DHCPv6 identity. For a version
-that creates saved Source NAT rules or a firewall alias, remove references to the
-old device and delete its setup using the old version. Uninstall it, install the
-new package, and set up the modem again.
-
-Export the OPNsense configuration and keep the previous package. Upgrade with
-`pkg add ./<new-package>.pkg`. To roll back, reinstall the previous compatible
-package with `pkg add -f ./<previous-package>.pkg` and restore the saved
-configuration if needed. Verify the gateways, lease, and client traffic after
-a plugin or firmware update. Downgrading from 0.6 to 0.5 also requires the
-configuration export from before the upgrade.
+Before upgrading, export the OPNsense configuration and keep a copy of the
+installed package. Install the new package with `pkg add`. To roll back,
+restore the pre-upgrade configuration and reinstall its matching package with
+`pkg add -f`. Verify the gateways,
+lease, and client traffic after a plugin or firmware update.
 
 Clear the device's **Enabled** checkbox and click **Apply** to pause it.
 Disabling the plugin and applying pauses the device and preserves its setting.

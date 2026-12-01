@@ -1,2 +1,2 @@
-Configure the UniFi 5G Max as a GRE WAN with IPv4 and optional native
-DHCPv6 lease and outbound NAT integration.
+Configure a LAN-connected UniFi 5G Max as a GRE WAN with IPv4,
+optional native DHCPv6, and Source NAT integration.
