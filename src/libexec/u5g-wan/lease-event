@@ -19,27 +19,32 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=25).strip()
 
 
-def active_address(output):
-    addresses = set()
+def active_address(output, iaid):
+    selected = None
+    lifetime = 0
     for line in output.splitlines():
         fields = line.split()
-        if fields[:1] != ["inet6"] or fields[2:4] != ["prefixlen", "128"]:
+        if fields[:1] != ["inet6"] or fields[2:4] != ["prefixlen", "64"] or "vltime" not in fields:
             continue
         if {"tentative", "duplicated", "deprecated", "detached"}.intersection(fields):
             continue
         address = ipaddress.IPv6Address(fields[1])
-        if address in GLOBAL_UNICAST and address.is_global and not address.scope_id:
-            addresses.add(str(address))
-    return next(iter(addresses)) if len(addresses) == 1 else None
+        remaining = fields[fields.index("vltime") + 1]
+        if (address in GLOBAL_UNICAST and address.is_global and not address.scope_id
+                and int(address) & ((1 << 64) - 1) == iaid and remaining.isdecimal()
+                and int(remaining) > lifetime):
+            # Match OPNsense's primary address selection during renumbering.
+            selected, lifetime = str(address), int(remaining)
+    return selected
 
 
-def poll_address(device, command=run):
+def poll_address(device, iaid, command=run):
     output = command("/sbin/ifconfig", "-L", device)
     if any(line.strip().startswith("nd6 options=") and "IFDISABLED" in line for line in output.splitlines()):
         # Core can disable IPv6 while rebuilding an IPv4 GRE after a parent reconfigure.
         command("/sbin/ifconfig", device, "inet6", "-ifdisabled", "auto_linklocal")
         return None  # Recheck address usability after duplicate address detection.
-    return active_address(output)
+    return active_address(output, iaid)
 
 
 def monitor_source(gateway, command):
@@ -178,7 +183,7 @@ def main():
 
 def sync_lease(attachment, retry):
     try:
-        address = poll_address(attachment["device"])
+        address = poll_address(attachment["device"], attachment["iaid"])
     except subprocess.CalledProcessError:
         address = None
     sync(attachment, address, retry=retry)

@@ -29,9 +29,11 @@ after a final release so subsequent candidates sort above it.
 
 ## Runtime and firmware checks
 
-The DHCPv6 override requests IA_NA only. The lease wrapper suppresses unsolicited
-modem DNS options. The observer keeps the generated PF lease table and the
-gateway monitor synchronized with the usable GRE address.
+The DHCPv6 override requests IA_PD and uses the device's IAID as the host
+part of its address in the delegated /64. This avoids the IA_NA address
+that some modem firmware also assigns to itself. The lease wrapper suppresses
+unsolicited modem DNS options. The observer keeps the PF lease table and
+gateway monitor synchronized with the usable delegated address.
 
 OPNsense 26.7.10 rejects DHCPv6 on tunnel assignments in the generic Interfaces
 editor. The plugin writes the native DHCPv6 override and the observer repairs

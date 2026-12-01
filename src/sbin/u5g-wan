@@ -409,18 +409,21 @@ function diagnostics(Device $settings): array
     $details = legacy_interfaces_details($device)[$device] ?? [];
     $enabled = $settings->leaseEnabled();
     $observer = $enabled && running();
-    $lease = [];
+    $address = '';
+    $lifetime = null;
     if ($observer && !in_array('ifdisabled', $details['nd6']['flags'] ?? [], true)) {
-        foreach ($details['ipv6'] ?? [] as $address) {
-            if ($address['subnetbits'] === 128 && empty($address['tentative']) && empty($address['deprecated']) &&
-                empty($address['detached']) && preg_match('/^[23]/', $address['ipaddr']) &&
-                filter_var($address['ipaddr'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE)) {
-                $lease[] = $address;
+        $suffix = pack('NN', 0, (int) $settings->iaid);
+        foreach ($details['ipv6'] ?? [] as $candidate) {
+            if ($candidate['subnetbits'] === 64 && empty($candidate['tentative']) && empty($candidate['deprecated']) &&
+                empty($candidate['detached']) && preg_match('/^[23]/', $candidate['ipaddr']) &&
+                filter_var($candidate['ipaddr'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE) &&
+                substr(inet_pton($candidate['ipaddr']), -8) === $suffix &&
+                ctype_digit((string) $candidate['vltime']) && (int) $candidate['vltime'] > ($lifetime ?? 0)) {
+                $address = $candidate['ipaddr'];
+                $lifetime = (int) $candidate['vltime'];
             }
         }
     }
-    $address = count($lease) === 1 ? $lease[0]['ipaddr'] : '';
-    $lifetime = $address !== '' && ctype_digit((string) $lease[0]['vltime']) ? (int) $lease[0]['vltime'] : null;
     $alias = $settings->leaseTable();
     $aliasReady = null;
     if ($address !== '' && $alias !== '') {

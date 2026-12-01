@@ -38,30 +38,36 @@ class MonitorRouteTests(unittest.TestCase):
 
 class NativeLeaseTests(unittest.TestCase):
     settings = {"device": "gre0", "alias": "LEASE", "gateway": "GRE6"}
-    address = "2001:4860:1::1"
+    iaid = 1430214449
+    address = "2001:4860:1::553f:5731"
 
-    def test_selects_only_a_usable_public_host_address(self):
+    def test_selects_only_the_delegated_address(self):
         output = f"""
     inet6 fd70:: prefixlen 127
-    inet6 2001:4860:1::2 prefixlen 128 tentative pltime 290 vltime 300
-    inet6 2001:4860:1::3 prefixlen 64
-    inet6 2001:4860:1::4 prefixlen 128 deprecated pltime 0 vltime 60
-    inet6 {self.address} prefixlen 128 pltime 290 vltime 300
+    inet6 2001:4860:1::2 prefixlen 128 pltime 290 vltime 300
+    inet6 2001:4860:1::3 prefixlen 64 pltime 290 vltime 300
+    inet6 2001:4860:2::553f:5731 prefixlen 64 tentative pltime 290 vltime 300
+    inet6 2001:4860:3::553f:5731 prefixlen 64 deprecated pltime 0 vltime 60
+    inet6 2001:4860:4::553f:5731 prefixlen 64 pltime 0 vltime 0
+    inet6 {self.address} prefixlen 64 pltime 290 vltime 300
 """
-        self.assertEqual(lease.active_address(output), self.address)
-        self.assertIsNone(lease.active_address(output.replace(self.address, "fe80::1")))
+        self.assertEqual(lease.active_address(output, self.iaid), self.address)
+        self.assertIsNone(lease.active_address(output.replace(self.address, "fd70::553f:5731"), self.iaid))
+        self.assertIsNone(lease.active_address(output, self.iaid + 1))
 
-    def test_ambiguous_addresses_withdraw_translation(self):
-        output = f"inet6 {self.address} prefixlen 128\ninet6 2001:4860:1::2 prefixlen 128"
-        self.assertIsNone(lease.active_address(output))
+    def test_uses_the_fresher_delegation_when_prefixes_overlap(self):
+        old = "inet6 2001:4860:2::553f:5731 prefixlen 64 pltime 80 vltime 80"
+        new = f"inet6 {self.address} prefixlen 64 pltime 300 vltime 300"
+        self.assertEqual(lease.active_address(f"{old}\n{new}", self.iaid), self.address)
+        self.assertEqual(lease.active_address(f"{new}\n{old}", self.iaid), self.address)
 
     def test_parent_reconfigure_repairs_ipv6_without_reloading_dhcp(self):
-        disabled = f"inet6 {self.address} prefixlen 128 tentative\nnd6 options=2b<IFDISABLED,AUTO_LINKLOCAL>"
-        usable = f"inet6 {self.address} prefixlen 128\nnd6 options=23<ACCEPT_RTADV,AUTO_LINKLOCAL>"
+        disabled = f"inet6 {self.address} prefixlen 64 tentative pltime 290 vltime 300\nnd6 options=2b<IFDISABLED,AUTO_LINKLOCAL>"
+        usable = f"inet6 {self.address} prefixlen 64 pltime 290 vltime 300\nnd6 options=23<ACCEPT_RTADV,AUTO_LINKLOCAL>"
         command = Mock(side_effect=[disabled, "", usable])
 
-        self.assertIsNone(lease.poll_address("gre0", command))
-        self.assertEqual(lease.poll_address("gre0", command), self.address)
+        self.assertIsNone(lease.poll_address("gre0", self.iaid, command))
+        self.assertEqual(lease.poll_address("gre0", self.iaid, command), self.address)
         self.assertEqual([call.args for call in command.call_args_list], [
             ("/sbin/ifconfig", "-L", "gre0"),
             ("/sbin/ifconfig", "gre0", "inet6", "-ifdisabled", "auto_linklocal"),
