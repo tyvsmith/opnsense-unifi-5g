@@ -5,9 +5,11 @@ namespace OPNsense\Firewall {
     {
         public array $tables = [];
         public array $rules = [];
+        public array $filters = [];
 
         public function registerFilterRule(int $priority, array $rule): void
         {
+            $this->filters[] = $rule;
         }
 
         public function registerTable(string $table, bool $persist): void
@@ -25,7 +27,15 @@ namespace OPNsense\Firewall {
 namespace OPNsense\U5GWan {
     class ManagedWan
     {
-        public static function tunnel(): array
+        public const LOCAL = "100.127.125.129";
+        public static bool $pinned = false;
+
+        public static function pinnedMonitor(Device $device): ?array
+        {
+            return self::$pinned ? ["target" => "198.18.1.1", "device" => "gre0"] : null;
+        }
+
+        public static function tunnel(Device $device): array
         {
             return ['greif' => 'gre0', 'if' => 'opt1', 'ipaddr' => '192.0.2.2', 'remote-addr' => '192.0.2.3'];
         }
@@ -41,14 +51,23 @@ namespace OPNsense\U5GWan {
         public static array $saved = [];
         public static bool $natEnabled = true;
 
+        public function devices(): array
+        {
+            return [new Device()];
+        }
+    }
+
+    class Device
+    {
+
         public function __get(string $name): string
         {
-            return self::$saved[$name] ?? '';
+            return Settings::$saved[$name] ?? '';
         }
 
         public function usesSavedNat(): bool
         {
-            return self::$saved !== [];
+            return Settings::$saved !== [];
         }
 
         public function ipv6Enabled(): bool
@@ -63,7 +82,7 @@ namespace OPNsense\U5GWan {
 
         public function natEnabled(): bool
         {
-            return self::$natEnabled;
+            return Settings::$natEnabled;
         }
     }
 }
@@ -71,6 +90,7 @@ namespace OPNsense\U5GWan {
 namespace {
     use OPNsense\Firewall\Plugin;
     use OPNsense\U5GWan\Settings;
+    use OPNsense\U5GWan\ManagedWan;
 
     require __DIR__ . '/../src/etc/inc/plugins.inc.d/u5g_wan.inc';
 
@@ -103,4 +123,13 @@ namespace {
         }
     }
     echo "Firewall registration checks passed\n";
+    ManagedWan::$pinned = true;
+    $firewall = new Plugin();
+    u5g_wan_firewall($firewall);
+    [, $pass, $block] = $firewall->filters;
+    if ($pass['interface'] !== 'opt9' || $pass['state-policy'] !== 'if-bound' ||
+        isset($block['interface']) || $block['type'] !== 'block' || $block['to'] !== $pass['to'] ||
+        $block['from'] !== ManagedWan::LOCAL || $block['icmptype'] !== 'echoreq') {
+        throw new RuntimeException('A monitor can escape through an unrelated interface.');
+    }
 }

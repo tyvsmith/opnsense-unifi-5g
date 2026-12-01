@@ -1,35 +1,44 @@
 <model>
     <mount>//OPNsense/U5GWan</mount>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <items>
         <serviceEnabled type="TextField">
             <Mask>/^[01]$/D</Mask>
         </serviceEnabled>
-        <deviceEnabled type="TextField">
-            <Mask>/^[01]$/D</Mask>
-        </deviceEnabled>
+        <allowMultiple type="BooleanField">
+            <default>0</default>
+            <Required>Y</Required>
+        </allowMultiple>
         <pendingApply type="TextField"/>
-        <ipv6Enabled type="TextField"/>
-        <natEnabled type="TextField"/>
-        <pendingOptions type="TextField"/>
         <pendingMonitorRoutes type="TextField"/>
-        <managedGre type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedGre>
-        <managedGateway type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedGateway>
-        <managedAlias type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedAlias>
-        <managedGateway4 type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedGateway4>
-        <managedNat4 type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedNat4>
-        <managedNat6 type="TextField">
-            <Mask>/^[a-f0-9-]{36}$/D</Mask>
-        </managedNat6>
+        <devices>
+            <device type="ArrayField">
+                <iaid type="IntegerField"/>
+                <deviceEnabled type="TextField">
+                    <Mask>/^[01]$/D</Mask>
+                </deviceEnabled>
+                <ipv6Enabled type="TextField"/>
+                <natEnabled type="TextField"/>
+                <pendingOptions type="TextField"/>
+                <managedGre type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedGre>
+                <managedGateway type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedGateway>
+                <managedAlias type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedAlias>
+                <managedGateway4 type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedGateway4>
+                <managedNat4 type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedNat4>
+                <managedNat6 type="TextField">
+                    <Mask>/^[a-f0-9-]{36}$/D</Mask>
+                </managedNat6>
+            </device>
+        </devices>
     </items>
 </model>

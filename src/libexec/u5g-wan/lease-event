@@ -115,26 +115,73 @@ def sync(settings, address, command=run, retry=None):
         command(*table, "replace", address)
 
 
+def load_settings():
+    try:
+        settings = json.loads(SETTINGS.read_text())
+    except FileNotFoundError:
+        return {"leases": {}, "monitors": []}
+    if "device" in settings:
+        return {"leases": {settings["interface"]: settings}, "monitors": []}
+    settings["leases"] = settings["leases"] or {}
+    return settings
+
+
+def pin_monitor(monitor, command=run):
+    target, device = monitor["target"], monitor["device"]
+    try:
+        route = command("/sbin/route", "-n", "get", "-inet", target)
+    except subprocess.CalledProcessError:
+        route = ""
+    fields = dict(line.strip().split(":", 1) for line in route.splitlines() if ":" in line)
+    flags = fields.get("flags", "").strip("<> ").split(",")
+    if "HOST" in flags:
+        if "GATEWAY" not in flags and fields.get("interface", "").strip() == device:
+            return
+        raise RuntimeError(f"Monitor {target} already has a host route")
+    # The firewall guard drops probes on other interfaces if this route disappears.
+    command("/sbin/route", "-n", "add", "-host", "-inet", target, "-iface", device)
+
+
 def main():
-    settings = json.loads(SETTINGS.read_text())
-    if sys.argv[1:] == ["withdraw"]:
-        sync(settings, None)
+    settings = load_settings()
+    if sys.argv[1:2] == ["withdraw"]:
+        for interface, attachment in settings["leases"].items():
+            if len(sys.argv) == 2 or sys.argv[2] == interface:
+                sync(attachment, None)
         return
-    retry = MonitorRetry()
-    log_at = 0
+    if sys.argv[1:] == ["pin"]:
+        for monitor in settings["monitors"]:
+            pin_monitor(monitor)
+        return
+
+    retries = {}
+    logged = {}
     while True:
-        try:
+        settings = load_settings()
+        leases = settings["leases"]
+        retries = {key: retry for key, retry in retries.items() if key in leases}
+        operations = {}
+        for monitor in settings["monitors"]:
+            operations[monitor["target"]] = (pin_monitor, monitor)
+        for interface, attachment in leases.items():
+            operations[interface] = (sync_lease, attachment, retries.setdefault(interface, MonitorRetry()))
+        for key, (operation, *args) in operations.items():
             try:
-                address = poll_address(settings["device"])
-            except subprocess.CalledProcessError:
-                address = None
-            sync(settings, address, retry=retry)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            now = time.monotonic()
-            if now >= log_at:
-                print(error, file=sys.stderr)
-                log_at = now + 30
+                operation(*args)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                now = time.monotonic()
+                if now >= logged.get(key, 0):
+                    print(error, file=sys.stderr)
+                    logged[key] = now + 30
         time.sleep(2)
+
+
+def sync_lease(attachment, retry):
+    try:
+        address = poll_address(attachment["device"])
+    except subprocess.CalledProcessError:
+        address = None
+    sync(attachment, address, retry=retry)
 
 
 if __name__ == "__main__":

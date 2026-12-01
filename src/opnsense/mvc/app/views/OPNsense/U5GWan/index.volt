@@ -10,7 +10,10 @@ $(function () {
     const save = $('#btn_u5g-device-dialog_save');
     const advanced = $('#show_advanced_u5g-device-dialog');
     let settings = {};
-    let editing = false;
+    const generalAdvanced = field('general-advanced');
+    const deviceRows = field('device-rows');
+    const deviceTemplate = field('device-template')[0];
+    let editing = null;
     let pending = false;
     let suggestions = [];
 
@@ -19,38 +22,43 @@ $(function () {
     }
 
     function controls() {
-        const row = settings.row;
+        const rows = settings.rows || [];
         field('service').prop('checked', Boolean(settings.enabled));
-        $('#u5g-devices').toggleClass('hidden', !settings.enabled && !row);
-        $('#u5g-device-row').toggleClass('hidden', !row);
-        $('#u5g-empty').toggleClass('hidden', Boolean(row));
-        field('add').prop('disabled', pending || !settings.enabled || Boolean(row));
-        field('delete').prop('disabled', pending || !row || !field('select').is(':checked'));
+        field('multiple').prop('checked', Boolean(settings.allowMultiple))
+            .prop('disabled', pending || !Object.hasOwn(settings, 'enabled'));
+        field('devices').toggleClass('hidden', !settings.enabled && !rows.length);
+        field('empty').toggleClass('hidden', Boolean(rows.length));
+        field('add').prop('disabled', pending || !settings.enabled || rows.length >= (settings.allowMultiple ? 2 : 1));
+        field('delete').prop('disabled', pending || deviceRows.find('.u5g-select:checked').length !== 1);
         const changed = Boolean(settings.pendingApply);
-        const apply = field('apply').prop('disabled', pending || (!changed && (!settings.enabled || !row?.enabled)));
+        const apply = field('apply').prop('disabled', pending || (!changed && (!settings.enabled || !rows.some(row => row.enabled))));
         apply.closest('.alert').toggleClass('alert-info', changed).toggleClass('content-box', !changed);
-        $('#u5g-apply-message').toggleClass('hidden', !changed);
+        field('apply-message').toggleClass('hidden', !changed);
         field('service').prop('disabled', pending || !Object.hasOwn(settings, 'enabled'));
-        field('enabled').prop('disabled', pending);
-        field('edit').prop('disabled', pending);
-        if (row) {
-            field('wan').text(row.wan);
-            field('address').text(row.modem);
-            field('status').text(row.status);
-            field('enabled').attr('aria-checked', String(row.enabled))
-                .attr('title', page.data(row.enabled ? 'enabled' : 'disabled'));
-            field('enabled').find('i').toggleClass('fa-check-square-o', row.enabled)
-                .toggleClass('fa-square-o text-muted', !row.enabled);
-            $('#u5g-device-row').toggleClass('row-disabled', !row.enabled);
+        deviceRows.find('button, input').prop('disabled', pending);
+    }
+
+    function renderDevices() {
+        const selected = deviceRows.find('.u5g-select:checked').closest('tr').attr('data-id');
+        deviceRows.find('tr[data-id]').remove();
+        for (const row of settings.rows || []) {
+            const element = $(deviceTemplate.content.firstElementChild.cloneNode(true));
+            element.attr('data-id', row.id).toggleClass('row-disabled', !row.enabled);
+            element.find('.u5g-select').prop('checked', row.id === selected);
+            element.find('.u5g-wan').text(row.wan);
+            element.find('.u5g-address').text(row.modem);
+            element.find('.u5g-status').text(row.status);
+            element.find('.u5g-enabled').attr('aria-checked', String(row.enabled))
+                .attr('title', page.data(row.enabled ? 'enabled' : 'disabled')).find('i')
+                .toggleClass('fa-check-square-o', row.enabled).toggleClass('fa-square-o text-muted', !row.enabled);
+            deviceRows.append(element);
         }
     }
 
     function load(done) {
         $.getJSON(endpoint + 'get').done(function (response) {
             settings = response;
-            if (!settings.row) {
-                field('select').prop('checked', false);
-            }
+            renderDevices();
         }).fail(function () {
             notify(status, page.data('failed'));
         }).always(function () {
@@ -162,7 +170,7 @@ $(function () {
         const expanded = advanced.hasClass('fa-toggle-on');
         const ipv6 = field('ipv6').is(':checked');
         field('monitor6').closest('tr').toggle(expanded && ipv6);
-        field('name6').closest('tr').toggle(expanded && (ipv6 || Boolean(settings.row?.gateways[6])));
+        field('name6').closest('tr').toggle(expanded && (ipv6 || Boolean(editing?.gateways[6])));
         ['description', 'ipv6', 'nat', 'name4'].forEach(function (name) {
             field(name).closest('tr').toggle(expanded);
         });
@@ -172,12 +180,12 @@ $(function () {
         field('nat').toggleClass('has-error', Boolean(error));
     }
 
-    function openDevice(edit) {
-        editing = edit;
+    function openDevice(row) {
+        editing = row;
+        const edit = Boolean(row);
         form[0].reset();
-        field('modem').typeahead('hide').val(edit ? settings.row.modem : '');
+        field('modem').typeahead('hide').val(row?.modem || '');
         suggestions = [];
-        const row = edit ? settings.row : null;
         field('description').val(row?.wan || '').prop('readonly', edit);
         ['ipv6', 'nat'].forEach(name => field(name).prop('checked', edit ? row[name] : true));
         [4, 6].forEach(function (family) {
@@ -214,7 +222,9 @@ $(function () {
         const data = {modem: field('modem').val().trim()};
         ['ipv6', 'nat'].forEach(name => data[name] = field(name).is(':checked') ? '1' : '0');
         ['monitor4', 'monitor6', 'name6'].forEach(name => data[name] = field(name).val().trim());
-        if (!editing) {
+        if (editing) {
+            data.id = editing.id;
+        } else {
             ['description', 'name4'].forEach(name => data[name] = field(name).val().trim());
         }
         notify(modalError, '');
@@ -241,21 +251,38 @@ $(function () {
     }
 
     field('service').on('change', function () { run('setService', {enabled: this.checked ? '1' : '0'}); });
-    field('enabled').on('click', function () {
-        run('setEnabled', {enabled: settings.row.enabled ? '0' : '1'});
+    field('multiple').on('change', function () { run('setMultiple', {enabled: this.checked ? '1' : '0'}); });
+    generalAdvanced.on('click', function (event) {
+        event.preventDefault();
+        const expand = generalAdvanced.attr('aria-expanded') !== 'true';
+        generalAdvanced.attr('aria-expanded', String(expand)).find('i')
+            .toggleClass('fa-toggle-off', !expand).toggleClass('fa-toggle-on', expand);
+        field('multiple-row').toggleClass('hidden', !expand);
     });
-    field('select').on('change', controls);
-    field('add').on('click', function () { openDevice(false); });
-    field('edit').on('click', function () { openDevice(true); });
+    deviceRows.on('click', '.u5g-enabled, .u5g-edit', function () {
+        const id = $(this).closest('tr').attr('data-id');
+        const row = settings.rows.find(device => device.id === id);
+        if ($(this).hasClass('u5g-edit')) {
+            openDevice(row);
+        } else {
+            run('setEnabled', {id, enabled: row.enabled ? '0' : '1'});
+        }
+    });
+    deviceRows.on('change', '.u5g-select', function () {
+        deviceRows.find('.u5g-select').not(this).prop('checked', false);
+        controls();
+    });
+    field('add').on('click', function () { openDevice(null); });
     field('apply').on('click', function () { run('apply', {}); });
     field('delete').on('click', function () {
+        const id = deviceRows.find('.u5g-select:checked').closest('tr').attr('data-id');
         BootstrapDialog.confirm({
             type: BootstrapDialog.TYPE_DEFAULT,
             title: page.data('delete-title'),
             message: page.data('delete-message'),
             btnCancelLabel: page.data('cancel'),
             btnOKLabel: page.data('confirm'),
-            callback: confirmed => { if (confirmed) run('delete', {}); }
+            callback: confirmed => { if (confirmed) run('delete', {id}); }
         });
     });
     field('ipv6').add(field('nat')).on('change', dialogState);
@@ -284,7 +311,12 @@ $(function () {
      data-confirm="{{ lang._('Delete') }}">
     <div class="content-box">
         <table class="table table-striped table-condensed">
-            <thead><tr><th colspan="2">{{ lang._('General configuration') }}</th></tr></thead>
+            <thead><tr><th colspan="2">{{ lang._('General configuration') }}</th></tr>
+                <tr><td colspan="2">
+                    <a href="#" id="u5g-general-advanced" aria-expanded="false" aria-controls="u5g-multiple-row">
+                        <i class="fa fa-toggle-off text-danger" aria-hidden="true"></i> {{ lang._('advanced mode') }}
+                    </a>
+                </td></tr></thead>
             <tbody>
                 <tr>
                     <td class="col-sm-4">
@@ -295,6 +327,18 @@ $(function () {
                         <input type="checkbox" id="u5g-service" disabled>
                         <div class="hidden" data-for="help_for_u5g-service">
                             {{ lang._('Clear and apply to pause the 5G WAN and keep its settings.') }}
+                        </div>
+                    </td>
+                </tr>
+                <tr id="u5g-multiple-row" class="hidden">
+                    <td>
+                        <a id="help_for_u5g-multiple" class="showhelp" href="#"><i class="fa fa-info-circle"></i></a>
+                        <label for="u5g-multiple">{{ lang._('Allow multiple UniFi 5G devices') }}</label>
+                    </td>
+                    <td>
+                        <input type="checkbox" id="u5g-multiple" disabled>
+                        <div class="hidden" data-for="help_for_u5g-multiple">
+                            {{ lang._('Experimental. Tested with two simulated modems. Use gateway groups in firewall rules for client failover. Traffic from the firewall itself may need a separate outbound rule.') }}
                         </div>
                     </td>
                 </tr>
@@ -315,27 +359,8 @@ $(function () {
                         <th>{{ lang._('Commands') }}</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="u5g-device-rows">
                     <tr id="u5g-empty"><td colspan="6" class="text-center text-muted">{{ lang._('No devices') }}</td></tr>
-                    <tr id="u5g-device-row" class="hidden">
-                        <td><input type="checkbox" id="u5g-select" aria-label="{{ lang._('Select device') }}"></td>
-                        <td>
-                            <button type="button" id="u5g-enabled" class="btn btn-link command-toggle"
-                                    style="color: inherit; font-size: inherit; padding: 0;"
-                                    role="checkbox" aria-checked="false" aria-label="{{ lang._('Enable device') }}">
-                                <i class="fa fa-fw fa-square-o text-muted" aria-hidden="true"></i>
-                            </button>
-                        </td>
-                        <td id="u5g-wan"></td>
-                        <td id="u5g-address"></td>
-                        <td id="u5g-status"></td>
-                        <td>
-                            <button type="button" class="btn btn-xs btn-default" id="u5g-edit"
-                                    title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
-                                <i class="fa fa-fw fa-pencil"></i>
-                            </button>
-                        </td>
-                    </tr>
                 </tbody>
                 <tfoot>
                     <tr><td colspan="6" class="text-right">
@@ -363,8 +388,30 @@ $(function () {
     </section>
 </div>
 
+<template id="u5g-device-template">
+    <tr class="u5g-device-row">
+        <td><input type="checkbox" class="u5g-select" aria-label="{{ lang._('Select device') }}"></td>
+        <td>
+            <button type="button" class="btn btn-link command-toggle u5g-enabled"
+                    style="color: inherit; font-size: inherit; padding: 0;"
+                    role="checkbox" aria-checked="false" aria-label="{{ lang._('Enable device') }}">
+                <i class="fa fa-fw fa-square-o text-muted" aria-hidden="true"></i>
+            </button>
+        </td>
+        <td class="u5g-wan"></td>
+        <td class="u5g-address"></td>
+        <td class="u5g-status"></td>
+        <td>
+            <button type="button" class="btn btn-xs btn-default u5g-edit"
+                    title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
+                <i class="fa fa-fw fa-pencil"></i>
+            </button>
+        </td>
+    </tr>
+</template>
+
 <style>
-#u5g-device-row.row-disabled { opacity: 0.4; }
+.u5g-device-row.row-disabled { opacity: 0.4; }
 </style>
 <div id="u5g-locked" class="text-muted __mb hidden">
     {{ lang._('The interface name and existing gateway names are fixed after creation.') }}

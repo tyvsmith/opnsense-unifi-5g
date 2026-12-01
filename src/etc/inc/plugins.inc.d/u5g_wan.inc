@@ -1,9 +1,21 @@
 <?php
 
-function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
+use OPNsense\Firewall\Plugin;
+use OPNsense\U5GWan\Device;
+use OPNsense\U5GWan\ManagedWan;
+use OPNsense\U5GWan\Settings;
+
+function u5g_wan_firewall(Plugin $fw): void
 {
-    $tunnel = \OPNsense\U5GWan\ManagedWan::tunnel();
-    if ($tunnel && \OPNsense\U5GWan\ManagedWan::enabledAssignment($tunnel['greif']) !== null) {
+    foreach ((new Settings())->devices() as $device) {
+        u5g_wan_device_rules($fw, $device);
+    }
+}
+
+function u5g_wan_device_rules(Plugin $fw, Device $settings): void
+{
+    $tunnel = ManagedWan::tunnel($settings);
+    if ($tunnel && ManagedWan::enabledAssignment($tunnel['greif']) !== null) {
         $parent = $tunnel['if'];
         $local = $tunnel['ipaddr'] ?: get_interface_ip($parent);
         if ($parent !== '' && is_ipaddrv4($local) && is_ipaddrv4($tunnel['remote-addr'])) {
@@ -21,10 +33,35 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
         }
     }
 
-    $settings = new \OPNsense\U5GWan\Settings();
-    $interface = \OPNsense\U5GWan\ManagedWan::enabledAssignment($tunnel['greif'] ?? '');
+    $interface = ManagedWan::enabledAssignment($tunnel['greif'] ?? '');
     if ($interface === null) {
         return;
+    }
+
+    if ($monitor = ManagedWan::pinnedMonitor($settings)) {
+        $probe = [
+            'quick' => true,
+            'direction' => 'out',
+            'ipprotocol' => 'inet',
+            'protocol' => 'icmp',
+            'icmptype' => 'echoreq',
+            'from' => ManagedWan::LOCAL,
+            'to' => $monitor['target'],
+        ];
+        // GRE removal also removes the host route. Keep probe states bound to
+        // the intended GRE and block the probe if it falls through to any other path.
+        $fw->registerFilterRule(1, $probe + [
+            'type' => 'pass',
+            'interface' => $interface,
+            'statetype' => 'keep state',
+            'state-policy' => 'if-bound',
+            'disablereplyto' => true,
+            'descr' => 'UniFi 5G Max monitor',
+        ]);
+        $fw->registerFilterRule(1, $probe + [
+            'type' => 'block',
+            'descr' => 'UniFi 5G Max monitor isolation',
+        ]);
     }
 
     $table = $settings->ipv6Enabled() ? $settings->leaseTable() : '';
@@ -58,12 +95,14 @@ function u5g_wan_firewall(\OPNsense\Firewall\Plugin $fw): void
 
 function u5g_wan_services(): array
 {
-    if (!(new \OPNsense\U5GWan\Settings())->leaseEnabled()) {
+    if (!array_filter((new Settings())->devices(), static fn (Device $device) =>
+        $device->leaseEnabled() || ManagedWan::pinnedMonitor($device) !== null
+    )) {
         return [];
     }
     return [[
         'name' => 'u5g_wan',
-        'description' => 'UniFi 5G Max IPv6 lease',
+        'description' => 'UniFi 5G Max WAN observer',
         'pidfile' => '/var/run/u5g-wan/supervisor.pid',
         // Use the plugin's Disable action to withdraw the address and clear the lease table.
         'locked' => true,
