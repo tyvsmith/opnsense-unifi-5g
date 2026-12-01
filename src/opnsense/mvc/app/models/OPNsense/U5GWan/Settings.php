@@ -51,10 +51,13 @@ class Settings extends BaseModel
         return (string) $this->pendingApply === '1' ||
             (string) $this->pendingServiceEnabled !== '' || (string) $this->pendingAllowMultiple !== '' ||
             $this->pendingMonitorRoutes() !== [] ||
-            array_filter($this->devices(), fn (Device $device) =>
-                $device->pendingEnabled !== '' || $device->pendingOptions() ||
-                    ($device->pendingCreate() && $this->shouldEnable($device))
-            ) !== [];
+            array_filter($this->devices(), function (Device $device): bool {
+                $options = $device->pendingOptions();
+                return $device->pendingEnabled !== '' ||
+                    ($device->pendingCreate() && $this->shouldEnable($device)) ||
+                    ($options && (!empty($options['repair']) || $this->shouldEnable($device) ||
+                        ManagedWan::configurationProblem($device, $options['ipv6'] ?? null) === null));
+            }) !== [];
     }
 
     public function overlappingGre(): bool

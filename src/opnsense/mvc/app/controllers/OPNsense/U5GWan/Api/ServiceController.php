@@ -27,20 +27,24 @@ class ServiceController extends ApiControllerBase
             $draft = $saved->pendingOptions();
             $tunnel = ManagedWan::tunnel($saved);
             $creation = $saved->pendingCreate();
+            $repair = $saved->repairData();
+            $problem = ManagedWan::configurationProblem($saved);
             $device = $saved->greInterface();
             $assignment = $saved->assignment();
             $gateways = new Gateways();
             $row = [
                 'id' => $id,
-                'wan' => $creation['description'] ?? (string) ($config->interfaces->{$assignment}->descr ?? $device),
-                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? '',
+                'wan' => $creation['description'] ??
+                    (string) ($config->interfaces->{$assignment}->descr ?? $repair['description'] ?? $device),
+                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? $repair['modem'] ?? '',
                 'enabled' => $saved->configuredEnabled(),
                 'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
                 'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
                 'inner' => $creation['inner'] ?? $draft['inner'] ??
-                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ManagedWan::DEFAULT_INNER),
+                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ($repair['inner'] ?? ManagedWan::DEFAULT_INNER)),
                 'draft' => $draft,
                 'gateways' => [],
+                'misconfigured' => $problem !== null,
                 'status' => $creation && $settings->shouldEnable($saved) ? gettext('Apply required') : gettext('Disabled'),
             ];
             foreach ([4, 6] as $family) {
@@ -54,6 +58,11 @@ class ServiceController extends ApiControllerBase
                     $row['gateways'][$family] = ManagedWan::monitorSelection(
                         (string) $gateway->monitor, $saved->{"automaticMonitor$family"}
                     ) + ['name' => (string) $gateway->name];
+                } elseif (isset($repair['gateways'][$family])) {
+                    $fallback = $repair['gateways'][$family];
+                    $row['gateways'][$family] = ManagedWan::monitorSelection(
+                        $fallback['monitor'], $saved->{"automaticMonitor$family"}
+                    ) + ['name' => $fallback['name']];
                 }
             }
             foreach ($creation['gateways'] ?? [] as $name => $gateway) {
@@ -62,7 +71,10 @@ class ServiceController extends ApiControllerBase
                     $gateway['monitor'], !empty($gateway['automatic']) ? $gateway['monitor'] : ''
                 ) + ['name' => $name];
             }
-            if ($saved->appliedEnabled()) {
+            if ($problem !== null) {
+                $row['status'] = !empty($draft['repair']) ? sprintf(gettext('Misconfigured (%s) · Repair queued'), $problem) :
+                    sprintf(gettext('Misconfigured (%s)'), $problem);
+            } elseif ($saved->appliedEnabled()) {
                 $status = $diagnostics[$id] ?? [];
                 $row['status'] = match (true) {
                     empty($status['configured']) => gettext('Apply required'),
@@ -186,6 +198,13 @@ class ServiceController extends ApiControllerBase
         $id = $this->deviceId();
         return $this->request->isPost() && $id !== null ?
             $this->applyManaged("u5gwan delete-managed $id") : ['status' => 'failed'];
+    }
+
+    public function repairAction(): array
+    {
+        $id = $this->deviceId();
+        return $this->request->isPost() && $id !== null ?
+            $this->applyManaged("u5gwan repair $id") : ['status' => 'failed'];
     }
 
     private function error(string $field, string $message): array

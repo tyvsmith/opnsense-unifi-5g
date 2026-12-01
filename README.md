@@ -57,6 +57,11 @@ switch between the two modems. This setup was tested with simulated GRE peers.
 - If a gateway is down, check the modem’s cellular connection and whether the
   monitor target responds through that WAN.
 - If IPv6 is pending, check the system log for `dhcp6c` and `u5g-wan`.
+- If a device is **Misconfigured**, click **Repair misconfiguration** and
+  then **Apply**. You can also edit and save the device before applying.
+  Repair recreates missing plugin objects using the last applied values.
+  Restore any firewall rules or gateway group entries that were removed
+  when the original objects were deleted.
 
 ## Upgrade or remove
 

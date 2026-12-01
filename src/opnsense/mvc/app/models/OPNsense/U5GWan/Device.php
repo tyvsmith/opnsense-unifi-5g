@@ -81,6 +81,11 @@ final class Device
         return json_decode((string) $this->pendingOptions, true) ?: [];
     }
 
+    public function repairData(): array
+    {
+        return json_decode($this->repairData, true) ?: [];
+    }
+
     public function leaseEnabled(): bool
     {
         return $this->ipv6Enabled() && $this->appliedEnabled();

@@ -284,11 +284,13 @@ function refreshCreation(Device $device, array $saved): array
     return planCreation($device, $saved, $monitors, $saved['ipv6'], $saved['nat'], applying: true);
 }
 
-function hasHostRoute(string $address): bool
+function hasHostRoute(string $address, string $allowedInterface = ''): bool
 {
     $family = str_contains($address, ':') ? '-inet6' : '-inet';
     exec("/sbin/route -n get $family " . escapeshellarg($address) . ' 2>/dev/null', $lines, $code);
-    return $code === 0 && preg_match('/^\s*flags:.*\bHOST\b/m', implode("\n", $lines));
+    $route = implode("\n", $lines);
+    return $code === 0 && preg_match('/^\s*flags:.*\bHOST\b/m', $route) &&
+        (!preg_match('/^\s*interface:\s+(\S+)/m', $route, $match) || $match[1] !== $allowedInterface);
 }
 
 function managedMonitorRoutes(Device $device): array
@@ -435,7 +437,11 @@ function stageSettings(string $action, array $args): void
             $settings->pendingAllowMultiple = ($args[1] === '1') === $settings->multiple(false) ? '' : $args[1];
         } else {
             $device = $settings->device($args[1]);
-            if ($action === 'edit') {
+            if ($action === 'repair') {
+                if (ManagedWan::configurationProblem($device) !== null) {
+                    $device->pendingOptions = json_encode(['repair' => true] + $device->pendingOptions(), JSON_THROW_ON_ERROR);
+                }
+            } elseif ($action === 'edit') {
                 [, , $ipv6, $nat, $monitor4, $monitor6, $modem, $local, $peer] = $args;
                 $inner = ManagedWan::tunnelAddresses($local, $peer, $modem);
                 $options = ['ipv6' => $ipv6 === '1', 'nat' => $nat === '1',
@@ -446,6 +452,8 @@ function stageSettings(string $action, array $args): void
                     $device->pendingCreate = json_encode(planCreation($device, $saved, [
                         'inet' => $monitor4, 'inet6' => $monitor6,
                     ], $options['ipv6'], $options['nat']), JSON_THROW_ON_ERROR);
+                } elseif (ManagedWan::configurationProblem($device, $options['ipv6']) !== null) {
+                    $device->pendingOptions = json_encode(['repair' => true] + $options, JSON_THROW_ON_ERROR);
                 } else {
                     $plan = ManagedWan::editPlan($device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
                     unset($options['monitor4'], $options['monitor6']);
@@ -523,6 +531,16 @@ function changeManagedWans(string $action, array $args, array &$current): array
             $before += managedMonitorRoutes($device);
         }
 
+        if ($action === 'apply-managed') {
+            foreach ($selected as $device) {
+                $options = $device->pendingOptions();
+                $problem = ManagedWan::configurationProblem($device, $options['ipv6'] ?? null);
+                if ($problem !== null && empty($options['repair']) && $settings->shouldEnable($device)) {
+                    $label = $device->repairData()['description'] ?? ($device->greInterface() ?: $device->id);
+                    throw new InvalidArgumentException(sprintf(gettext('%s is misconfigured (%s). Queue a repair before applying.'), $label, $problem));
+                }
+            }
+        }
         foreach ($selected as $device) {
             $effective = $action === 'apply-managed' ? $settings->shouldEnable($device) : null;
             if ($effective === null) {
@@ -540,10 +558,16 @@ function changeManagedWans(string $action, array $args, array &$current): array
             if ($effective && ($creation = $device->pendingCreate())) {
                 ManagedWan::materialize($settings, $device, refreshCreation($device, $creation));
             }
-            if ($action === 'apply-managed' && $options = $device->pendingOptions()) {
-                ManagedWan::applyOptions($settings, $device, withModemParent($device, $options), __NAMESPACE__ . '\hasHostRoute');
-            }
             if ($action === 'apply-managed') {
+                $options = $device->pendingOptions();
+                $problem = ManagedWan::configurationProblem($device, $options['ipv6'] ?? null);
+                if (!empty($options['repair']) && $problem !== null) {
+                    ManagedWan::restoreMissing($device, $options, modemParent(...), hasHostRoute(...));
+                    $problem = null;
+                }
+                if (isset($options['ipv6']) && $problem === null) {
+                    ManagedWan::applyOptions($settings, $device, withModemParent($device, $options), hasHostRoute(...));
+                }
                 $device->deviceEnabled = $device->configuredEnabled() ? '1' : '0';
             }
             $gre = ManagedWan::change($settings, $device, $effective);
@@ -585,7 +609,7 @@ function main(array $args): int
     $expected = match ($action) {
         'create', 'edit' => 9,
         'set-enabled' => 3,
-        'set-service', 'set-multiple', 'delete-managed' => 2,
+        'set-service', 'set-multiple', 'delete-managed', 'repair' => 2,
         'boot', 'activate', 'remove', 'apply-managed' => 1,
         default => 0,
     };
@@ -596,7 +620,7 @@ function main(array $args): int
         default => [],
     };
     if ($expected === 0 || count($args) !== $expected || array_diff($booleans, ['0', '1']) ||
-        (in_array($action, ['edit', 'set-enabled', 'delete-managed'], true) &&
+        (in_array($action, ['edit', 'set-enabled', 'delete-managed', 'repair'], true) &&
             !preg_match('/^[a-f0-9-]{36}$/D', $args[1]))) {
         throw new InvalidArgumentException('Invalid arguments for UniFi 5G WAN.');
     }
@@ -633,7 +657,7 @@ function main(array $args): int
             );
             echo "OK\n";
             return 0;
-        } elseif (in_array($action, ['set-service', 'set-multiple', 'set-enabled', 'edit'], true)) {
+        } elseif (in_array($action, ['set-service', 'set-multiple', 'set-enabled', 'edit', 'repair'], true)) {
             stageSettings($action, $args);
             echo "OK\n";
             return 0;
@@ -682,13 +706,37 @@ function main(array $args): int
                     $settings->pendingServiceEnabled = '';
                     $settings->pendingAllowMultiple = '';
                     foreach ($settings->devices() as $device) {
+                        ManagedWan::rememberRepairData($device);
                         $device->pendingEnabled = '';
-                        $device->pendingOptions = '';
+                        $options = $device->pendingOptions();
+                        if (ManagedWan::configurationProblem($device, $options['ipv6'] ?? null) === null) {
+                            $device->pendingOptions = '';
+                        }
                     }
                 }
                 $settings->pendingMonitorRoutes = '';
                 $settings->serializeToConfig();
                 $config->save();
+            } finally {
+                $config->unlock();
+            }
+        }
+        if ($action === 'activate') {
+            $config = Config::getInstance();
+            $config->lock();
+            try {
+                $settings = new Settings();
+                $changed = false;
+                foreach ($settings->devices() as $device) {
+                    if (!$device->repairData()) {
+                        ManagedWan::rememberRepairData($device);
+                        $changed = $changed || $device->repairData() !== [];
+                    }
+                }
+                if ($changed) {
+                    $settings->serializeToConfig();
+                    $config->save();
+                }
             } finally {
                 $config->unlock();
             }
@@ -714,7 +762,7 @@ function main(array $args): int
 try {
     exit(main(array_slice($argv, 1)));
 } catch (Throwable $error) {
-    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'set-service', 'set-multiple', 'set-enabled', 'edit', 'delete-managed'], true)) {
+    if (in_array($argv[1] ?? '', ['create', 'apply-managed', 'set-service', 'set-multiple', 'set-enabled', 'edit', 'delete-managed', 'repair'], true)) {
         // The API needs actionable validation errors from configd's stdout.
         echo json_encode([
             'error' => $error->getMessage(),

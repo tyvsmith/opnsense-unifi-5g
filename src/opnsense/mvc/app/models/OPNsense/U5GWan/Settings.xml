@@ -27,6 +27,7 @@
                 <automaticMonitor6 type="TextField"/>
                 <pendingOptions type="TextField"/>
                 <pendingCreate type="TextField"/>
+                <repairData type="TextField"/>
                 <managedGre type="TextField">
                     <Mask>/^[a-f0-9-]{36}$/D</Mask>
                 </managedGre>

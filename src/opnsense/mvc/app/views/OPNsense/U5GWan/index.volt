@@ -48,6 +48,8 @@ $(function () {
             element.find('.u5g-wan').text(row.wan);
             element.find('.u5g-address').text(row.modem);
             element.find('.u5g-status').text(row.status);
+            element.find('.u5g-repair').toggleClass('hidden', !row.misconfigured);
+            element.find('.u5g-status').toggleClass('text-danger', row.misconfigured);
             element.find('.u5g-enabled').attr('aria-checked', String(row.enabled))
                 .attr('title', page.data(row.enabled ? 'enabled' : 'disabled')).find('i')
                 .toggleClass('fa-check-square-o', row.enabled).toggleClass('fa-square-o text-muted', !row.enabled);
@@ -344,6 +346,15 @@ $(function () {
             run('setEnabled', {id, enabled: row.enabled ? '0' : '1'});
         }
     });
+    deviceRows.on('click', '.u5g-repair', function () {
+        const id = $(this).closest('tr').attr('data-id');
+        const row = settings.rows.find(device => device.id === id);
+        if (!row.modem) {
+            openDevice(row);
+            return;
+        }
+        run('repair', {id});
+    });
     deviceRows.on('change', '.u5g-select', function () {
         deviceRows.find('.u5g-select').not(this).prop('checked', false);
         controls();
@@ -500,6 +511,9 @@ $(function () {
             <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-edit u5g-edit"
                     title="{{ lang._('Edit device') }}" aria-label="{{ lang._('Edit device') }}">
                 <span class="fa fa-fw fa-pencil" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="btn btn-xs btn-default u5g-repair hidden">
+                {{ lang._('Repair misconfiguration') }}
             </button>
             <button type="button" class="btn btn-xs btn-default bootgrid-tooltip command-delete u5g-delete"
                     title="{{ lang._('Delete device') }}" aria-label="{{ lang._('Delete device') }}">
