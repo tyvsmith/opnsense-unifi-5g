@@ -42,3 +42,22 @@ the IPv6 disable flag if parent reconfiguration resets it.
 Before claiming support for another firmware, test package activation, native
 DHCPv6 coexistence, parent reconfiguration, lease renewal, NAT, and real forwarded
 traffic. A FreeBSD package build checks the ABI and packaging layout only.
+
+## OPNsense submission
+
+Open a [proposal issue](https://github.com/opnsense/plugins/issues) before
+submitting code. Start with one modem, IPv4, and optional IPv6 using native
+DHCPv6 prefix delegation. Discuss whether to defer experimental multi-modem
+support and confirm the approach to DHCPv6, NAT and managed WAN recovery.
+
+Once maintainers agree on scope, stage the agreed source under `net/u5g-wan`
+in a fork based on current `opnsense/plugins` `master`. Include the package
+metadata, BSD 2-Clause license and lifecycle hooks. Use a sibling checkout
+of `opnsense/core` for `make lint` and `make style`, and build with
+`make package`. Test on a matching OPNsense build and include the installation,
+rollback and forwarding results in the PR. Link the proposal and follow the
+[upstream contribution guidelines](https://github.com/opnsense/plugins/blob/master/CONTRIBUTING.md).
+
+After OPNsense ships it, verify installation under
+**System → Firmware → Plugins → Show community plugins**. The named maintainer
+handles compatibility testing and user support for the community plugin.

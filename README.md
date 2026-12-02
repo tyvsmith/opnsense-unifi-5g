@@ -1,14 +1,21 @@
 # UniFi 5G Max WAN for OPNsense
 
 Use a LAN-connected UniFi 5G Max as an IPv4 or dual-stack WAN. The plugin
-creates the GRE tunnel and gateways, manages the IPv6 lease, and can add
-Source NAT rules. Use OPNsense to configure WAN priority and failover.
+uses OPNsense's native GRE and DHCPv6 support.
+
+## What it does
+
+- creates the GRE tunnel and native gateways for the modem
+- keeps the IPv6 gateway monitor and optional Source NAT in sync with the lease
+- repairs missing plugin-managed WAN objects from the last applied settings
+
+Configure WAN priority and failover in OPNsense.
 
 ## Install
 
 Tested on OPNsense Community Edition 26.7.10 (amd64).
 
-1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opensense-unifi-5g-max/releases).
+1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g-max/releases).
 2. Copy it to an empty directory on OPNsense.
 3. Open a root shell in that directory and run:
 
@@ -63,11 +70,28 @@ switch between the two modems. This setup was tested with simulated GRE peers.
   Restore any firewall rules or gateway group entries that were removed
   when the original objects were deleted.
 
-## Upgrade or remove
+## Upgrade, roll back, or remove
 
-Export the OPNsense configuration before upgrading, then install the new
-package with `pkg add`. To pause a device, clear **Enabled** and click **Apply**.
-To uninstall, delete the device in the plugin first. Resolve any reported
-gateway or interface references, then run `pkg delete os-u5g-wan`.
+Before upgrading, export the OPNsense configuration and keep the previous
+compatible package. From a directory containing only the new package, run
+`pkg add -f ./os-u5g-wan-*.pkg`. Check the installed version with
+`pkg info os-u5g-wan` and check the gateways under **System → Gateways → Status**.
 
-[Build and compatibility notes](docs/development.md) · [Apache 2.0 license](LICENSE)
+To roll back the package, use the same command from a directory containing only
+the previous package. If the upgrade changed the configuration, restore the
+pre-upgrade backup from **System → Configuration → Backups** as well. Verify
+both gateways and traffic through the 5G WAN after rollback.
+
+To pause a device, clear **Enabled** and click **Apply**. To uninstall, delete
+the device in the plugin first. Resolve any reported gateway or interface
+references, then run `pkg delete os-u5g-wan`.
+
+## Developing and contributing
+
+Run `./tests/run.sh` with Python and PHP. Build the FreeBSD package with
+`make package` in an OPNsense plugins checkout. See the
+[development guide](docs/development.md) for prerequisites, the build commands,
+and the upstream submission process. Report reproducible problems in
+[GitHub Issues](https://github.com/tyvsmith/opnsense-unifi-5g-max/issues).
+
+[BSD 2-Clause license](LICENSE)

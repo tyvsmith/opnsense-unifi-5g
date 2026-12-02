@@ -50,10 +50,15 @@ jobs:
             install -d "$native/src/${license_path%/*}"
             install -m 644 LICENSE "$native/src/$license_path"
             version="$(make -C "$native" -V PLUGIN_VERSION).rc.$U5G_PRERELEASE"
+            maintainer=$(make -C "$native" -V PLUGIN_MAINTAINER)
+            test -n "$maintainer"
+            test "$maintainer" != N/A
             make -C "$native" package PLUGIN_VERSION="$version" PKGDIR="$PWD/dist"
             cd dist
             pkg="os-u5g-wan-$version.pkg"
             test "$(pkg query -F "$pkg" '%n %v %o')" = "os-u5g-wan $version opnsense/os-u5g-wan"
+            test "$(pkg query -F "$pkg" '%L')" = BSD2CLAUSE
+            test "$(pkg query -F "$pkg" '%m')" = "$maintainer"
             pkg query -F "$pkg" '%Fp' | grep -Fx /usr/local/sbin/u5g-wan
             bsdtar -xOf "$pkg" "/usr/local/$license_path" > packaged-license
             cmp ../LICENSE packaged-license
