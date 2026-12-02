@@ -9,7 +9,8 @@ OPNsense's native GRE and DHCPv6 support.
 - keeps the IPv6 gateway monitor and optional Source NAT in sync with the lease
 - repairs missing plugin-managed WAN objects from the last applied settings
 
-Configure WAN priority and failover in OPNsense.
+Configure WAN priority and failover in OPNsense. See the
+[architecture overview](docs/architecture.md) for the traffic and lease paths.
 
 ## Compatibility
 
