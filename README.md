@@ -15,7 +15,7 @@ Configure WAN priority and failover in OPNsense.
 
 Tested on OPNsense Community Edition 26.7.10 (amd64).
 
-1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opensense-unifi-5g-max/releases).
+1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g-max/releases).
 2. Copy it to an empty directory on OPNsense.
 3. Open a root shell in that directory and run:
 
@@ -92,6 +92,6 @@ Run `./tests/run.sh` with Python and PHP. Build the FreeBSD package with
 `make package` in an OPNsense plugins checkout. See the
 [development guide](docs/development.md) for prerequisites, the build commands,
 and the upstream submission process. Report reproducible problems in
-[GitHub Issues](https://github.com/tyvsmith/opensense-unifi-5g-max/issues).
+[GitHub Issues](https://github.com/tyvsmith/opnsense-unifi-5g-max/issues).
 
 [BSD 2-Clause license](LICENSE)
