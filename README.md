@@ -1,7 +1,7 @@
-# UniFi 5G Max WAN for OPNsense
+# UniFi 5G WAN for OPNsense
 
-Use a LAN-connected UniFi 5G Max as an IPv4 or dual-stack WAN. The plugin
-uses OPNsense's native GRE and DHCPv6 support.
+Use a LAN-connected UniFi 5G modem as an IPv4 or dual-stack WAN with
+OPNsense's native GRE and DHCPv6 support.
 
 ## What it does
 
@@ -11,9 +11,17 @@ uses OPNsense's native GRE and DHCPv6 support.
 
 Configure WAN priority and failover in OPNsense.
 
-## Install
+## Compatibility
 
-Tested on OPNsense Community Edition 26.7.10 (amd64).
+Verified with the **UniFi 5G Max** on OPNsense Community Edition 26.7.10
+(amd64). Other UniFi modems with LAN GRE may work. Compatibility can vary by
+model, firmware, and carrier, especially for IPv6.
+
+[Test reports](https://github.com/tyvsmith/opnsense-unifi-5g-max/issues) and
+pull requests are welcome to confirm and expand support. Include the modem
+model, firmware, OPNsense version, and IPv4 and IPv6 results.
+
+## Install
 
 1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g-max/releases).
 2. Copy it to an empty directory on OPNsense.
