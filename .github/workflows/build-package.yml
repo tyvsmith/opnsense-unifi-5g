@@ -7,7 +7,6 @@ on:
         required: true
         type: string
       candidate:
-        required: true
         type: string
 
 permissions:
@@ -49,7 +48,10 @@ jobs:
             license_path=share/licenses/os-u5g-wan/LICENSE
             install -d "$native/src/${license_path%/*}"
             install -m 644 LICENSE "$native/src/$license_path"
-            version="$(make -C "$native" -V PLUGIN_VERSION).rc.$U5G_PRERELEASE"
+            version=$(make -C "$native" -V PLUGIN_VERSION)
+            if [ -n "$U5G_PRERELEASE" ]; then
+              version="$version.rc.$U5G_PRERELEASE"
+            fi
             maintainer=$(make -C "$native" -V PLUGIN_MAINTAINER)
             test -n "$maintainer"
             test "$maintainer" != N/A

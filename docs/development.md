@@ -22,10 +22,16 @@ Run `./tests/run.sh` with Python and PHP to test the lease observer and WAN
 planner.
 
 CI uses the same OPNsense build with a pinned framework commit. Pull request
-artifacts use `.rc.0` and main artifacts use `.rc.<run number>`. The artifact
+artifacts use `.rc.0` and pushes to main use `.rc.<run number>`. The artifact
 name includes the commit built by GitHub, which is the test merge commit for
-a pull request. Bump `PLUGIN_VERSION`
-after a final release so subsequent candidates sort above it.
+a pull request.
+
+For a stable release, run **Main package** manually on `main`. Download the
+`os-u5g-wan-stable-<commit>` artifact and verify it with
+`sha256sum -c SHA256SUMS`. Test the unsuffixed package, then publish it and
+`SHA256SUMS` in a GitHub release tagged `v<PLUGIN_VERSION>` at that commit.
+Bump `PLUGIN_VERSION` before building the next prerelease so it sorts above
+the stable release.
 
 ## Runtime and firmware checks
 
