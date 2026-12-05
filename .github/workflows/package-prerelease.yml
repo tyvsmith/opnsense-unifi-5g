@@ -1,15 +1,17 @@
-name: Prerelease package
+name: Main package
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   package:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/build-package.yml
     with:
-      channel: prerelease
-      candidate: ${{ github.run_number }}
+      channel: ${{ github.event_name == 'workflow_dispatch' && 'stable' || 'prerelease' }}
+      candidate: ${{ github.event_name == 'push' && format('{0}', github.run_number) || '' }}

@@ -18,13 +18,13 @@ Verified with the **UniFi 5G Max** on OPNsense Community Edition 26.7.10
 (amd64). Other UniFi modems with LAN GRE may work. Compatibility can vary by
 model, firmware, and carrier, especially for IPv6.
 
-[Test reports](https://github.com/tyvsmith/opnsense-unifi-5g-max/issues) and
+[Test reports](https://github.com/tyvsmith/opnsense-unifi-5g/issues) and
 pull requests are welcome to confirm and expand support. Include the modem
 model, firmware, OPNsense version, and IPv4 and IPv6 results.
 
 ## Install
 
-1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g-max/releases).
+1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g/releases).
 2. Copy it to an empty directory on OPNsense.
 3. Open a root shell in that directory and run:
 
@@ -101,6 +101,6 @@ Run `./tests/run.sh` with Python and PHP. Build the FreeBSD package with
 `make package` in an OPNsense plugins checkout. See the
 [development guide](docs/development.md) for prerequisites, the build commands,
 and the upstream submission process. Report reproducible problems in
-[GitHub Issues](https://github.com/tyvsmith/opnsense-unifi-5g-max/issues).
+[GitHub Issues](https://github.com/tyvsmith/opnsense-unifi-5g/issues).
 
 [BSD 2-Clause license](LICENSE)
