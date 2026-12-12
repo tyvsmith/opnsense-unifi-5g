@@ -1,0 +1,147 @@
+name: Publish package feed
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published stable release tag (for example v0.1.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: package-feed
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    if: github.ref == 'refs/heads/main' && github.repository == 'tyvsmith/opnsense-unifi-5g'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: package-feed
+    permissions:
+      contents: read
+      pages: read
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Verify the stable release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable tag in the form vMAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          package="os-u5g-wan-${RELEASE_TAG#v}.pkg"
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease,tagName --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')" = "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$package" --pattern SHA256SUMS --dir incoming
+          cd incoming
+          test "$(cat SHA256SUMS)" = "$(sha256sum "$package")"
+      - name: Sign and verify the FreeBSD catalog
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        env:
+          PKG_REPO_PRIVATE_KEY: ${{ secrets.PKG_REPO_PRIVATE_KEY }}
+        with:
+          release: '15.1'
+          arch: x86_64
+          envs: RELEASE_TAG PKG_REPO_PRIVATE_KEY
+          disable-cache: true
+          prepare: pkg -N >/dev/null 2>&1 || /usr/sbin/pkg bootstrap -y
+          run: |
+            set -eu
+            version=${RELEASE_TAG#v}
+            abi=FreeBSD:15:amd64
+            series=26.7
+            package="incoming/os-u5g-wan-$version.pkg"
+            test "$(pkg config ABI)" = "$abi"
+            test "$(pkg query -F "$package" '%n %v %o %q')" = "os-u5g-wan $version opnsense/os-u5g-wan $abi"
+            annotations=$(pkg query -F "$package" '%At=%Av')
+            printf '%s\n' "$annotations" | grep -Fx "product_abi=$series"
+            printf '%s\n' "$annotations" | grep -Fx 'product_arch=amd64'
+
+            : "${PKG_REPO_PRIVATE_KEY:?Set the package-feed signing secret}"
+            umask 077
+            temporary=$(mktemp -d)
+            trap 'rm -rf "$temporary"' EXIT
+            printf '%s\n' "$PKG_REPO_PRIVATE_KEY" > "$temporary/repo.key"
+            unset PKG_REPO_PRIVATE_KEY
+            openssl rsa -in "$temporary/repo.key" -passin pass: -pubout -out "$temporary/repo.pub"
+            public_key="$PWD/keys/u5g-wan.pub"
+            if ! cmp -s "$temporary/repo.pub" "$public_key"; then
+              echo "The signing secret does not match keys/u5g-wan.pub" >&2
+              exit 1
+            fi
+
+            umask 022
+            catalog="$PWD/site/pkg/$series/$abi"
+            mkdir -p "$catalog/All"
+            install -m 644 "$package" "$catalog/All/"
+            install -m 644 "$public_key" site/pkg/u5g-wan.pub
+            pkg repo "$catalog" "rsa:$temporary/repo.key"
+            rm -f "$temporary/repo.key"
+
+            # Fetch the published bytes using only the signed local catalog.
+            mkdir -p "$temporary/repos"
+            cat > "$temporary/repos/u5g-wan.conf" <<EOF
+            u5g-wan: {
+              url: "file://$catalog",
+              signature_type: "pubkey",
+              pubkey: "$public_key",
+              enabled: yes
+            }
+            EOF
+            catalog_pkg() {
+              pkg -o REPOS_DIR="$temporary/repos" -o PKG_DBDIR="$temporary/db" -o PKG_CACHEDIR="$temporary/cache" "$@"
+            }
+            catalog_pkg update -f -r u5g-wan
+            test "$(catalog_pkg rquery -r u5g-wan '%n %v %o')" = "os-u5g-wan $version opnsense/os-u5g-wan"
+            catalog_pkg fetch -y -r u5g-wan -o "$temporary/download" os-u5g-wan
+            cmp "$package" "$temporary/download/All/${package##*/}"
+      - name: Write the client repository config
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          case "$PAGES_URL" in
+            https://*) ;;
+            *) echo "The package feed requires an HTTPS Pages URL" >&2; exit 1 ;;
+          esac
+          cat > site/pkg/u5g-wan.conf <<EOF
+          u5g-wan: {
+            url: "${PAGES_URL%/}/pkg/26.7/\${ABI}",
+            mirror_type: "none",
+            signature_type: "pubkey",
+            pubkey: "/usr/local/etc/pkg/keys/u5g-wan.pub",
+            enabled: yes
+          }
+          EOF
+      - name: Upload the public feed
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

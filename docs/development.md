@@ -33,6 +33,9 @@ For a stable release, run **Main package** manually on `main`. Download the
 Bump `PLUGIN_VERSION` before building the next prerelease so it sorts above
 the stable release.
 
+To distribute a stable release through GitHub Pages, follow the
+[package feed publishing instructions](package-feed.md#publish-a-release).
+
 ## Runtime and firmware checks
 
 The DHCPv6 override requests IA_PD and uses the device's IAID as the host

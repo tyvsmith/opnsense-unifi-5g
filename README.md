@@ -35,6 +35,10 @@ model, firmware, OPNsense version, and IPv4 and IPv6 results.
 To verify the download before installing, copy `SHA256SUMS` alongside the
 package and run `sha256sum -c SHA256SUMS`.
 
+For package-manager updates, use the optional
+[signed package feed](docs/package-feed.md) once it is published for your
+OPNsense release.
+
 ## Set up
 
 1. Activate cellular service and configure [LAN GRE in UniFi Network](https://help.ui.com/hc/en-us/articles/29887153953559-UniFi-5G-and-LTE-Backup-Best-Practices).
