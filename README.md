@@ -35,7 +35,7 @@ below to install `os-u5g-wan`.
 Run this from an OPNsense root shell:
 
 ```sh
-curl --proto '=https' -fsSL https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh | sh
+curl https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh | sh
 ```
 
 The [installer](scripts/install.sh) verifies the repository config and signing
