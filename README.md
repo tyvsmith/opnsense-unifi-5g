@@ -24,20 +24,44 @@ model, firmware, OPNsense version, and IPv4 and IPv6 results.
 
 ## Install
 
-1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g/releases).
-2. Copy it to an empty directory on OPNsense.
-3. Open a root shell in that directory and run:
+### Signed package feed
+
+The signed feed provides stable updates through the package manager. It has
+been tested on OPNsense Community Edition 26.7 (amd64). Choose either method
+below to install `os-u5g-wan`.
+
+#### One-command install
+
+Run this from an OPNsense root shell:
+
+```sh
+sh -c 'set -e; script=$(mktemp); trap "rm -f \"\$script\"" EXIT; curl --proto "=https" -fsSL https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh -o "$script"; sh "$script"'
+```
+
+The [installer](scripts/install.sh) verifies the repository config and signing
+key, adds the feed, and lets `pkg` prompt before installing or upgrading the
+plugin.
+
+#### Step-by-step setup
+
+1. Download the [repository config](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.conf)
+   and [signing key](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.pub) to
+   OPNsense. Check `sha256 -q u5g-wan.pub` against the fingerprint in the
+   [release notes](https://github.com/tyvsmith/opnsense-unifi-5g/releases/latest).
+2. Open a root shell in the download directory and run:
 
    ```sh
-   pkg add ./os-u5g-wan-*.pkg
+   install -d /usr/local/etc/pkg/keys /usr/local/etc/pkg/repos
+   install -m 644 u5g-wan.pub /usr/local/etc/pkg/keys/u5g-wan.pub
+   install -m 644 u5g-wan.conf /usr/local/etc/pkg/repos/u5g-wan.conf
+   pkg update -r u5g-wan
+   pkg install -r u5g-wan os-u5g-wan
    ```
 
-To verify the download before installing, copy `SHA256SUMS` alongside the
-package and run `sha256sum -c SHA256SUMS`.
+   You can also install `os-u5g-wan` under **System → Firmware → Plugins**
+   with **Show community plugins** enabled after refreshing the feed.
 
-For package-manager updates, use the optional
-[signed package feed](docs/package-feed.md) once it is published for your
-OPNsense release.
+For an existing installation, see [switching to the feed](docs/package-feed.md#install-or-switch-to-the-feed).
 
 ## Set up
 
@@ -86,12 +110,12 @@ switch between the two modems. This setup was tested with simulated GRE peers.
 ## Upgrade, roll back, or remove
 
 Before upgrading, export the OPNsense configuration and keep the previous
-compatible package. From a directory containing only the new package, run
-`pkg add -f ./os-u5g-wan-*.pkg`. Check the installed version with
-`pkg info os-u5g-wan` and check the gateways under **System → Gateways → Status**.
+compatible package. Run `pkg upgrade -r u5g-wan os-u5g-wan`.
+Check the installed version with `pkg info os-u5g-wan` and check the gateways
+under **System → Gateways → Status**.
 
-To roll back the package, use the same command from a directory containing only
-the previous package. If the upgrade changed the configuration, restore the
+To roll back, use `pkg add -f ./os-u5g-wan-*.pkg` from a directory containing
+only the previous package. If the upgrade changed the configuration, restore the
 pre-upgrade backup from **System → Configuration → Backups** as well. Verify
 both gateways and traffic through the 5G WAN after rollback.
 
