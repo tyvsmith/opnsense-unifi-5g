@@ -9,40 +9,30 @@ OPNsense's native GRE and DHCPv6 support.
 - keeps the IPv6 gateway monitor and optional Source NAT in sync with the lease
 - repairs missing plugin-managed WAN objects from the last applied settings
 
-Configure WAN priority and failover in OPNsense. See the
-[architecture overview](docs/architecture.md) for the traffic and lease paths.
+WAN priority and failover are configured in OPNsense. See the
+[architecture overview](docs/architecture.md).
 
 ## Compatibility
 
-Verified with the **UniFi 5G Max** on OPNsense Community Edition 26.7.10
-(amd64). Other UniFi modems with LAN GRE may work. Compatibility can vary by
-model, firmware, and carrier, especially for IPv6.
-
-[Test reports](https://github.com/tyvsmith/opnsense-unifi-5g/issues) and
-pull requests are welcome to confirm and expand support. Include the modem
-model, firmware, OPNsense version, and IPv4 and IPv6 results.
+Verified with the **UniFi 5G Max** on OPNsense Community Edition 26.7
+(amd64). Other models with LAN GRE are unverified.
+[Test reports](https://github.com/tyvsmith/opnsense-unifi-5g/issues) and pull
+requests are welcome. Include the modem model, firmware, OPNsense version,
+and IPv4 and IPv6 results.
 
 ## Install
 
-### Signed package feed
-
-The signed feed provides stable updates through the package manager. It has
-been tested on OPNsense Community Edition 26.7 (amd64). Choose either method
-below to install `os-u5g-wan`.
-
-#### One-command install
-
-Run this from an OPNsense root shell:
+Run from an OPNsense root shell to install from the signed package feed:
 
 ```sh
-sh -c 'set -e; script=$(mktemp); trap "rm -f \"\$script\"" EXIT; curl --proto "=https" -fsSL https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh -o "$script"; sh "$script"'
+curl https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh | sh
 ```
 
-The [installer](scripts/install.sh) verifies the repository config and signing
-key, adds the feed, and lets `pkg` prompt before installing or upgrading the
-plugin.
+The [installer](scripts/install.sh) verifies the feed files before `pkg`
+prompts to install the plugin. The pipeline can exit successfully if the initial
+download fails. Use the step-by-step method when checking download status in automation.
 
-#### Step-by-step setup
+### Step-by-step install
 
 1. Download the [repository config](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.conf)
    and [signing key](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.pub) to
@@ -58,10 +48,7 @@ plugin.
    pkg install -r u5g-wan os-u5g-wan
    ```
 
-   You can also install `os-u5g-wan` under **System → Firmware → Plugins**
-   with **Show community plugins** enabled after refreshing the feed.
-
-For an existing installation, see [switching to the feed](docs/package-feed.md#install-or-switch-to-the-feed).
+See the [feed guide](docs/package-feed.md) for updating an existing installation.
 
 ## Set up
 
@@ -75,60 +62,29 @@ For an existing installation, see [switching to the feed](docs/package-feed.md#i
    backup, [set up a gateway group and LAN firewall rule](https://docs.opnsense.org/manual/how-tos/multiwan.html)
    and test from a LAN client.
 
-IPv6 and Source NAT are enabled by default. For plugin-managed IPv6 Source NAT,
-choose **Hybrid** or **Manual** under **Firewall → NAT → Source NAT**. For
-IPv4-only service, turn off IPv6 in the device’s **advanced mode** settings.
-IPv6 requires the modem to delegate a /64 over DHCPv6. The plugin uses it to
-create a WAN address. LAN clients need their own IPv6 addressing and a default
-route.
-
-The plugin picks a public monitor target for each gateway. If you override a
-target in advanced mode, give each gateway a dedicated address.
-
-If your modem uses a different GRE IPv4 pair, select **Manual Override** in
-advanced mode and enter the two tunnel addresses in the same /31.
-
-### Two modems (experimental)
-
-Enable **Allow multiple UniFi 5G devices** in advanced mode under
-**General configuration**. Give each modem a distinct LAN IPv4 address and
-leave Source NAT enabled. The tunnels share an IPv4 next hop. Use a gateway
-group for LAN failover and outbound policy rules if the firewall itself must
-switch between the two modems. This setup was tested with simulated GRE peers.
+IPv6 and Source NAT start enabled. For plugin-managed IPv6 Source NAT, select
+**Hybrid** or **Manual** under **Firewall → NAT → Source NAT**. If your modem
+doesn't provide DHCPv6 prefix delegation, turn off IPv6 in **advanced mode**.
+See [advanced setup](docs/architecture.md#advanced-setup) for monitor targets,
+GRE overrides, and two modems.
 
 ## Troubleshoot
 
-- If a gateway is down, check the modem’s cellular connection and whether the
-  monitor target responds through that WAN.
-- If IPv6 is pending, check the system log for `dhcp6c` and `u5g-wan`.
-- If a device is **Misconfigured**, click **Repair misconfiguration** and
-  then **Apply**. You can also edit and save the device before applying.
-  Repair recreates missing plugin objects using the last applied values.
-  Restore any firewall rules or gateway group entries that were removed
-  when the original objects were deleted.
+- **Gateway down**. Check cellular service and the gateway monitor target.
+- **IPv6 pending**. Check the system log for `dhcp6c` and `u5g-wan`.
+- **Misconfigured**. Click **Repair misconfiguration** and then **Apply**.
+  Restore any firewall rules or gateway-group entries removed when the native
+  objects were deleted.
 
-## Upgrade, roll back, or remove
+## Uninstall
 
-Before upgrading, export the OPNsense configuration and keep the previous
-compatible package. Run `pkg upgrade -r u5g-wan os-u5g-wan`.
-Check the installed version with `pkg info os-u5g-wan` and check the gateways
-under **System → Gateways → Status**.
-
-To roll back, use `pkg add -f ./os-u5g-wan-*.pkg` from a directory containing
-only the previous package. If the upgrade changed the configuration, restore the
-pre-upgrade backup from **System → Configuration → Backups** as well. Verify
-both gateways and traffic through the 5G WAN after rollback.
-
-To pause a device, clear **Enabled** and click **Apply**. To uninstall, delete
-the device in the plugin first. Resolve any reported gateway or interface
-references, then run `pkg delete os-u5g-wan`.
+Delete the device in the plugin, resolving any reported references, then run
+`pkg delete os-u5g-wan`. See the [feed guide](docs/package-feed.md) for updates
+and rollback.
 
 ## Developing and contributing
 
-Run `./tests/run.sh` with Python and PHP. Build the FreeBSD package with
-`make package` in an OPNsense plugins checkout. See the
-[development guide](docs/development.md) for prerequisites, the build commands,
-and the upstream submission process. Report reproducible problems in
-[GitHub Issues](https://github.com/tyvsmith/opnsense-unifi-5g/issues).
+Run `./tests/run.sh` with Python and PHP. See the
+[development guide](docs/development.md) for builds and testing.
 
 [BSD 2-Clause license](LICENSE)

@@ -59,4 +59,17 @@ withdraws the old target when the lease disappears.
 A router-originated probe verifies the WAN path. A LAN-client test also
 exercises forwarding, gateway policy, and Source NAT.
 
+## Advanced setup
+
+- **Monitor targets**. Automatic mode picks a public target for each gateway.
+  If you override a target, give each gateway a dedicated address.
+- **GRE IPv4 addresses**. Use **Manual Override** only if the modem requires a
+  different pair. Enter both addresses in the same /31.
+- **Two modems (experimental)**. Enable **Allow multiple UniFi 5G devices** in
+  **General configuration** advanced mode. Give each modem a distinct LAN IPv4
+  address and leave Source NAT enabled. When the tunnels share an IPv4 next hop,
+  use a gateway group for LAN failover and outbound policy rules if the firewall
+  itself must switch between the modems. Tested with simulated GRE peers.
+- **Pause a device**. Clear **Enabled** and click **Apply**.
+
 [Setup and compatibility](../README.md) · [Build and development](development.md)
