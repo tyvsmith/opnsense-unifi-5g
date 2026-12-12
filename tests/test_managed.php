@@ -63,6 +63,26 @@ expect(ManagedWan::monitorSelection('8.8.8.8', '1.1.1.1') === [
 expect(ManagedWan::monitorSelection('8.8.8.8', '') === [
     'monitor' => '8.8.8.8', 'automatic' => false,
 ], 'Keep existing addresses with unknown provenance explicit');
+$currentChoices = [
+    'modem' => '192.0.2.30', 'inner' => ManagedWan::DEFAULT_INNER, 'ipv6' => true, 'nat' => true,
+    'gateways' => [
+        4 => ['monitor' => '1.1.1.1', 'automatic' => true],
+        6 => ['monitor' => '2001:4860:4860::8888', 'automatic' => false],
+    ],
+];
+$submittedChoices = ['monitor4' => 'auto', 'monitor6' => '2001:4860:4860:0:0:0:0:8888'] + $currentChoices;
+expect(ManagedWan::draftChoices($currentChoices, $submittedChoices) === [], 'Do not stage unchanged choices');
+expect(ManagedWan::draftChoices(['inner' => array_reverse(ManagedWan::DEFAULT_INNER)] + $currentChoices,
+    $submittedChoices) === [], 'Compare GRE endpoints by key');
+expect(ManagedWan::draftChoices($currentChoices, ['nat' => false] + $submittedChoices) === [
+    'nat' => false,
+], 'Save NAT without staging the gateway, modem or tunnel endpoints');
+expect(ManagedWan::draftChoices($currentChoices, ['monitor4' => '1.1.1.1', 'monitor6' => 'auto'] + $submittedChoices) === [
+    'monitor4' => '1.1.1.1', 'monitor6' => 'auto',
+], 'Save monitor mode changes even if the address is unchanged');
+expect(ManagedWan::draftChoices($currentChoices, ['ipv6' => false, 'monitor6' => 'auto'] + $submittedChoices) === [
+    'ipv6' => false,
+], 'Ignore hidden monitor changes when turning off IPv6');
 expect(in_array('1.1.1.1', ManagedWan::publicMonitors()[4], true), 'Expose the IPv4 pool to the picker');
 expect(ManagedWan::monitor(4, 'auto', [], $occupied, '208.67.222.222') === '208.67.222.222',
     'Keep an available automatic selection');

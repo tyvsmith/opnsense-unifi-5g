@@ -98,6 +98,56 @@ final class Device
         return json_decode($this->repairData, true) ?: [];
     }
 
+    public function choices(array $draft = []): array
+    {
+        $gateways = [];
+        if ($creation = $this->pendingCreate()) {
+            foreach ($creation['gateways'] as $name => $gateway) {
+                $family = $gateway['family'] === 'inet' ? 4 : 6;
+                $monitor = $gateway['monitor'];
+                $gateways[$family] = ManagedWan::monitorSelection($monitor, !empty($gateway['automatic']) ? $monitor : '') +
+                    ['name' => $name];
+            }
+            return array_intersect_key($creation, array_flip(['description', 'modem', 'ipv6', 'nat', 'inner'])) +
+                ['inner' => ManagedWan::DEFAULT_INNER, 'gateways' => $gateways];
+        }
+
+        $saved = $this->repairData();
+        $tunnel = ManagedWan::tunnel($this);
+        $gre = $tunnel['greif'] ?? $saved['device'] ?? '';
+        $interface = $this->assignment() ?? $saved['interface'] ?? null;
+        $config = Config::getInstance()->object();
+        $assignment = $interface === null ? null : $config->interfaces->{$interface};
+        $description = $assignment !== null && (string) $assignment->if === $gre ?
+            (string) $assignment->descr : ($saved['description'] ?? $gre);
+        $model = new Gateways();
+        foreach ([4, 6] as $family) {
+            $gateway = $this->gateway($family, $model);
+            $fallback = $saved['gateways'][$family] ?? [];
+            $owned = self::gatewayMatches($gateway, $family, $interface);
+            $name = $owned ? (string) $gateway->name : ($fallback['name'] ?? '');
+            $monitor = $owned ? (string) $gateway->monitor : ($fallback['monitor'] ?? '');
+            $choice = ManagedWan::monitorSelection($monitor, $this->{"automaticMonitor$family"});
+            if (isset($draft["monitor$family"])) {
+                $target = $draft["monitor$family"];
+                $choice = $target === 'auto' ? ['monitor' => $choice['monitor'], 'automatic' => true] :
+                    ManagedWan::monitorSelection($target, !empty($draft["automaticMonitor$family"]) ? $target : '');
+            }
+            if ($name !== '' || $choice['monitor'] !== '' || $choice['automatic']) {
+                $gateways[$family] = $choice + ['name' => $name];
+            }
+        }
+        return [
+            'description' => $description,
+            'modem' => $draft['modem'] ?? $tunnel['remote-addr'] ?? $saved['modem'] ?? '',
+            'ipv6' => $draft['ipv6'] ?? $this->ipv6Enabled(),
+            'nat' => $draft['nat'] ?? $this->natEnabled(),
+            'inner' => $draft['inner'] ?? (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?:
+                ($saved['inner'] ?? ManagedWan::DEFAULT_INNER)),
+            'gateways' => $gateways,
+        ];
+    }
+
     public function leaseEnabled(): bool
     {
         return $this->ipv6Enabled() && $this->appliedEnabled();
