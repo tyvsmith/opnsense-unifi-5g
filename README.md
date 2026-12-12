@@ -27,10 +27,24 @@ model, firmware, OPNsense version, and IPv4 and IPv6 results.
 ### Signed package feed
 
 Use the feed on OPNsense Community Edition 26.7 (amd64) to receive stable updates
-through the package manager.
+through the package manager. The only package is `os-u5g-wan`. Choose one setup
+method below.
+
+#### One-command install
+
+Run this from an OPNsense root shell:
+
+```sh
+sh -c 'set -e; script=$(mktemp); trap "rm -f \"\$script\"" EXIT; curl --proto "=https" -fsSL https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/install.sh -o "$script"; sh "$script"'
+```
+
+The [installer](scripts/install.sh) verifies the signing key, adds the feed,
+and lets `pkg` prompt before installing or upgrading the plugin.
+
+#### Step-by-step setup
 
 1. Download the [repository config](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.conf)
-   and [public key](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.pub) to
+   and [signing key](https://tysmith.me/opnsense-unifi-5g/pkg/u5g-wan.pub) to
    OPNsense. Check `sha256 -q u5g-wan.pub` against the fingerprint in the
    [release notes](https://github.com/tyvsmith/opnsense-unifi-5g/releases/latest).
 2. Open a root shell in the download directory and run:

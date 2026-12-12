@@ -9,8 +9,9 @@ Follow the [signed feed setup](../README.md#signed-package-feed). The
 [public key in source control](../keys/u5g-wan.pub) is also available for
 comparison.
 
-If the plugin is already installed, refresh the feed as shown in the README,
-then use `pkg upgrade -r u5g-wan os-u5g-wan` in place of the install command.
+For an existing installation, the one-command installer can upgrade the
+plugin. If you use the step-by-step setup, run
+`pkg upgrade -r u5g-wan os-u5g-wan` in place of the install command.
 If you're already on the current stable version, leave it installed until a
 newer compatible version is available.
 
@@ -36,6 +37,6 @@ you need to [roll back](../README.md#upgrade-roll-back-or-remove).
 ## Rotate the signing key
 
 Generate a new RSA key pair and announce the new public key and fingerprint
-before switching. Update `keys/u5g-wan.pub` and the environment secret
-together. Users must install the new public key before refreshing the
-re-signed catalog.
+before switching. Update `keys/u5g-wan.pub`, the fingerprint in
+`scripts/install.sh`, and the environment secret together. Users must install
+the new public key before refreshing the re-signed catalog.
