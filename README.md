@@ -48,19 +48,6 @@ through the package manager.
 
 For an existing installation, see [switching to the feed](docs/package-feed.md#install-or-switch-to-the-feed).
 
-### Manual package
-
-1. Download the `.pkg` from the newest compatible [GitHub release](https://github.com/tyvsmith/opnsense-unifi-5g/releases).
-2. Copy it to an empty directory on OPNsense.
-3. Open a root shell in that directory and run:
-
-   ```sh
-   pkg add ./os-u5g-wan-*.pkg
-   ```
-
-To verify the download before installing, copy `SHA256SUMS` alongside the
-package and run `sha256sum -c SHA256SUMS`.
-
 ## Set up
 
 1. Activate cellular service and configure [LAN GRE in UniFi Network](https://help.ui.com/hc/en-us/articles/29887153953559-UniFi-5G-and-LTE-Backup-Best-Practices).
@@ -108,11 +95,9 @@ switch between the two modems. This setup was tested with simulated GRE peers.
 ## Upgrade, roll back, or remove
 
 Before upgrading, export the OPNsense configuration and keep the previous
-compatible package. For the signed feed, use
-`pkg upgrade -r u5g-wan os-u5g-wan`. For a manual upgrade, run
-`pkg add -f ./os-u5g-wan-*.pkg` from a directory containing only the new
-package. Check the installed version with `pkg info os-u5g-wan` and check the
-gateways under **System → Gateways → Status**.
+compatible package. Run `pkg upgrade -r u5g-wan os-u5g-wan`.
+Check the installed version with `pkg info os-u5g-wan` and check the gateways
+under **System → Gateways → Status**.
 
 To roll back, use `pkg add -f ./os-u5g-wan-*.pkg` from a directory containing
 only the previous package. If the upgrade changed the configuration, restore the
