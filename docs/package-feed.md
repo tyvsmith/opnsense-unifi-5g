@@ -22,8 +22,8 @@ Before upgrading OPNsense beyond 26.7, remove
 `/usr/local/etc/pkg/repos/u5g-wan.conf` until a compatible catalog is available.
 The installed plugin stays in place.
 
-To roll back, reinstall the previous compatible package with `pkg add -f`.
-If the upgrade changed configuration, restore
+To roll back, run `pkg add -f ./os-u5g-wan-PREVIOUS_VERSION.pkg` with the
+filename of the previous package you kept. If the upgrade changed configuration, restore
 the pre-upgrade backup under **System → Configuration → Backups**. Recheck
 the 5G gateways and client traffic.
 

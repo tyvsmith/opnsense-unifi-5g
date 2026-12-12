@@ -29,7 +29,8 @@ curl https://raw.githubusercontent.com/tyvsmith/opnsense-unifi-5g/main/scripts/i
 ```
 
 The [installer](scripts/install.sh) verifies the feed files before `pkg`
-prompts to install the plugin.
+prompts to install the plugin. The pipeline can exit successfully if the initial
+download fails. Use the step-by-step method when checking download status in automation.
 
 ### Step-by-step install
 
