@@ -322,19 +322,44 @@ class ManagedWan
         return $reserved;
     }
 
+    public static function draftChoices(array $current, array $submitted): array
+    {
+        $draft = [];
+        foreach (['modem', 'ipv6', 'nat'] as $field) {
+            if ($submitted[$field] !== $current[$field]) {
+                $draft[$field] = $submitted[$field];
+            }
+        }
+        if ($submitted['inner'] != $current['inner']) {
+            $draft['inner'] = $submitted['inner'];
+        }
+        foreach ($submitted['ipv6'] ? [4, 6] : [4] as $family) {
+            $target = $submitted["monitor$family"];
+            $saved = $current['gateways'][$family] ?? ['monitor' => '', 'automatic' => false];
+            $unchanged = $target === 'auto' ? $saved['automatic'] :
+                !$saved['automatic'] && self::monitorSelection($target, '')['monitor'] === $saved['monitor'];
+            if (!$unchanged) {
+                $draft["monitor$family"] = $target;
+            }
+        }
+        return $draft;
+    }
+
     public static function editPlan(Device $device, array $options, callable $hasHostRoute, bool $applying = false): array
     {
-        $settings = $device;
         $config = Config::getInstance()->object();
         $tunnel = self::tunnel($device);
         $interface = $device->assignment();
         if ($interface === null) {
             throw new InvalidArgumentException('The managed GRE or interface assignment is missing.');
         }
-        $modem = $options['modem'] ?? $tunnel['remote-addr'];
+        $choices = $device->choices($options);
+        $modem = $choices['modem'];
+        $ipv6 = $choices['ipv6'];
+        $nat = $choices['nat'];
         self::validateModem($modem);
         $currentInner = array_intersect_key($tunnel, self::DEFAULT_INNER);
-        $inner = $options['inner'] ?? $currentInner;
+        $inner = $choices['inner'];
         $inner = self::tunnelAddresses($inner['tunnel-local-addr'], $inner['tunnel-remote-addr'], $modem);
         $endpoint = array_diff_assoc($inner, $currentInner);
         if ($endpoint) {
@@ -360,7 +385,7 @@ class ManagedWan
             $endpoint += ['local-addr' => $parent, 'remote-addr' => $modem];
         }
         $mode = (string) $config->nat?->outbound?->mode ?: 'automatic';
-        if ($options['nat'] && ($error = self::natError($mode, $options['ipv6'])) !== null) {
+        if ($nat && ($error = self::natError($mode, $ipv6)) !== null) {
             throw new InvalidArgumentException($error, 2);
         }
 
@@ -375,10 +400,10 @@ class ManagedWan
         $reserved = self::reservedMonitors($config, $otherGateways, $siblings, $applying);
         $changes = [];
         foreach ([4 => 'managedGateway4', 6 => 'managedGateway'] as $family => $field) {
-            if ($family === 6 && !$options['ipv6']) {
+            if ($family === 6 && !$ipv6) {
                 continue;
             }
-            $id = (string) $settings->$field;
+            $id = $device->$field;
             $item = $id === '' ? null : $model->getNodeByReference("gateway_item.$id");
             if (($item === null && ($family === 4 || $id !== '')) ||
                 ($item !== null && (string) $item->interface !== $interface)) {
@@ -389,12 +414,12 @@ class ManagedWan
                 continue;
             }
             $saved = (string) ($item?->monitor ?? '');
-            $current = self::monitorSelection($saved, $settings->{"automaticMonitor$family"});
-            $automatic = $target === 'auto' || !empty($options["automaticMonitor$family"]);
+            $current = self::monitorSelection($saved, $device->{"automaticMonitor$family"});
+            $automatic = $target === 'auto' || !empty($choices['gateways'][$family]['automatic']);
             if ($automatic) {
                 $preferred = match (true) {
                     $target !== 'auto' => $target,
-                    $current['automatic'] => $saved,
+                    $current['automatic'] => $current['monitor'],
                     !empty($draft["automaticMonitor$family"]) => $draft["monitor$family"],
                     default => '',
                 };
@@ -419,7 +444,8 @@ class ManagedWan
             }
             $changes[$family] = $change;
         }
-        return ['interface' => $interface, 'gateways' => $changes, 'endpoint' => $endpoint];
+        return ['interface' => $interface, 'gateways' => $changes, 'endpoint' => $endpoint,
+            'ipv6' => $ipv6, 'nat' => $nat];
     }
 
     public static function applyOptions(Settings $model, Device $device, array $options, callable $hasHostRoute): void
@@ -452,8 +478,8 @@ class ManagedWan
             $settings->{"automaticMonitor$family"} = $change['automatic'] ? $change['monitor'] : '';
         }
         $gateways->serializeToConfig();
-        $settings->ipv6Enabled = $options['ipv6'] ? '1' : '0';
-        $settings->natEnabled = $options['nat'] ? '1' : '0';
+        $settings->ipv6Enabled = $plan['ipv6'] ? '1' : '0';
+        $settings->natEnabled = $plan['nat'] ? '1' : '0';
         if (!$enabled) {
             unset($assignment->enable);
         }
@@ -640,8 +666,9 @@ class ManagedWan
             }
         }
 
-        $description = (string) ($assignment->descr ?? $saved['description'] ?? $gre);
-        $ipv6 = $options['ipv6'] ?? $device->ipv6Enabled();
+        $choices = $device->choices($options);
+        $description = $choices['description'] ?: $gre;
+        $ipv6 = $choices['ipv6'];
         $gateways = new Gateways();
         $names = $gateways->gatewaysIndexedByName(true, true, true);
         foreach ($gateways->gateway_item->iterateItems() as $node) {
@@ -674,10 +701,7 @@ class ManagedWan
             }
             $target = $options["monitor$family"] ?? $previous['monitor'] ?? 'auto';
             $preferred = $previous['monitor'] ?? '';
-            $automatic = $target === 'auto' || !empty($options["automaticMonitor$family"]) ||
-                (!isset($options["monitor$family"]) && self::monitorSelection(
-                    $preferred, $device->{"automaticMonitor$family"}
-                )['automatic']);
+            $automatic = $target === 'auto' || !empty($choices['gateways'][$family]['automatic']);
             $monitor = self::monitor(
                 $family, $automatic ? 'auto' : $target, self::reservedMonitors($config, $names, $siblings, true),
                 static fn (string $address): bool => $hasHostRoute($address, $address === $preferred ? $gre : ''),
@@ -695,14 +719,14 @@ class ManagedWan
         }
 
         if (!$tunnel) {
-            $modem = $options['modem'] ?? $saved['modem'] ?? '';
+            $modem = $choices['modem'];
             $parent = $modemParent($modem);
-            $inner = $options['inner'] ?? $saved['inner'] ?? self::DEFAULT_INNER;
+            $inner = $choices['inner'];
             $existing = iterator_to_array((new Gre())->gre->iterateItems());
             $managed = array_map(static fn (Device $entry) => $entry->greInterface(), $siblings);
             $interfaces = array_keys((array) $config->interfaces);
             $plan = self::plan(
-                $modem, $parent, $ipv6, $options['nat'] ?? $device->natEnabled(),
+                $modem, $parent, $ipv6, $choices['nat'],
                 (string) $config->nat?->outbound?->mode ?: 'automatic',
                 array_map(static fn ($node) => $node->getNodes(), $existing), [], $interfaces, $managed, $inner
             );

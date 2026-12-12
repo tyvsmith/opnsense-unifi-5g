@@ -5,7 +5,6 @@ namespace OPNsense\U5GWan\Api;
 use OPNsense\Base\ApiControllerBase;
 use OPNsense\Core\Backend;
 use OPNsense\Core\Config;
-use OPNsense\Routing\Gateways;
 use OPNsense\U5GWan\ManagedWan;
 use OPNsense\U5GWan\Settings;
 
@@ -25,10 +24,8 @@ class ServiceController extends ApiControllerBase
         }
         foreach ($settings->devices() as $id => $saved) {
             $draft = $saved->pendingOptions();
-            $tunnel = ManagedWan::tunnel($saved);
-            $creation = $saved->pendingCreate();
-            $repair = $saved->repairData();
-            $problem = ManagedWan::configurationProblem($saved, $draft['ipv6'] ?? null);
+            $choices = $saved->choices($draft);
+            $problem = ManagedWan::configurationProblem($saved, $choices['ipv6']);
             $repairOnSave = $problem !== null || !empty($draft['repair']);
             $blocked = $problem !== null && empty($draft['repair']) && $settings->shouldEnable($saved);
             $runtime = $diagnostics[$id] ?? [];
@@ -38,21 +35,11 @@ class ServiceController extends ApiControllerBase
             $pending = !$blocked && ($settings->hasPendingDeviceChanges($saved) ||
                 ((string) $settings->pendingServiceEnabled !== '' && $saved->configuredEnabled()));
             $misconfigured = $problem !== null && !$pending;
-            $device = $saved->greInterface();
-            $assignment = $saved->assignment();
-            $gateways = new Gateways();
-            $row = [
+            $rows[] = [
                 'id' => $id,
-                'wan' => $creation['description'] ??
-                    (string) ($config->interfaces->{$assignment}->descr ?? $repair['description'] ?? $device),
-                'modem' => $creation['modem'] ?? $draft['modem'] ?? $tunnel['remote-addr'] ?? $repair['modem'] ?? '',
+                'wan' => $choices['description'],
                 'enabled' => $saved->configuredEnabled(),
-                'ipv6' => $creation['ipv6'] ?? $draft['ipv6'] ?? $saved->ipv6Enabled(),
-                'nat' => $creation['nat'] ?? $draft['nat'] ?? $saved->natEnabled(),
-                'inner' => $creation['inner'] ?? $draft['inner'] ??
-                    (array_intersect_key($tunnel, ManagedWan::DEFAULT_INNER) ?: ($repair['inner'] ?? ManagedWan::DEFAULT_INNER)),
                 'draft' => $draft,
-                'gateways' => [],
                 'misconfigured' => $misconfigured,
                 'repairOnSave' => $repairOnSave,
                 'status' => match (true) {
@@ -61,32 +48,7 @@ class ServiceController extends ApiControllerBase
                     default => gettext('Configured'),
                 },
                 'statusDetail' => $problem ?? '',
-            ];
-            foreach ([4, 6] as $family) {
-                $gateway = $saved->gateway($family, $gateways);
-                $staged = $draft["monitor$family"] ?? '';
-                if ($staged !== '' && $staged !== 'auto') {
-                    $row['gateways'][$family] = ManagedWan::monitorSelection(
-                        $staged, !empty($draft["automaticMonitor$family"]) ? $staged : ''
-                    ) + ['name' => (string) ($gateway?->name ?? '')];
-                } elseif ($gateway !== null) {
-                    $row['gateways'][$family] = ManagedWan::monitorSelection(
-                        (string) $gateway->monitor, $saved->{"automaticMonitor$family"}
-                    ) + ['name' => (string) $gateway->name];
-                } elseif (isset($repair['gateways'][$family])) {
-                    $fallback = $repair['gateways'][$family];
-                    $row['gateways'][$family] = ManagedWan::monitorSelection(
-                        $fallback['monitor'], $saved->{"automaticMonitor$family"}
-                    ) + ['name' => $fallback['name']];
-                }
-            }
-            foreach ($creation['gateways'] ?? [] as $name => $gateway) {
-                $family = $gateway['family'] === 'inet' ? 4 : 6;
-                $row['gateways'][$family] = ManagedWan::monitorSelection(
-                    $gateway['monitor'], !empty($gateway['automatic']) ? $gateway['monitor'] : ''
-                ) + ['name' => $name];
-            }
-            $rows[] = $row;
+            ] + $choices;
         }
         if ($enabled || $rows) {
             $interfaces = json_decode($backend->configdRun('interface list ifconfig'), true) ?? [];
@@ -113,53 +75,40 @@ class ServiceController extends ApiControllerBase
 
     public function createAction(): array
     {
-        if (!$this->request->isPost()) {
-            return ['status' => 'failed'];
-        }
-        $modem = trim((string) $this->request->getPost('modem'));
-        $ipv6 = (string) $this->request->getPost('ipv6');
-        $nat = (string) $this->request->getPost('nat');
-        if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));
-        }
-        if (array_diff([$ipv6, $nat], ['0', '1'])) {
-            return ['status' => 'failed'];
-        }
-        $mode = (string) Config::getInstance()->object()->nat?->outbound?->mode ?: 'automatic';
-        if ($nat === '1' && ($error = ManagedWan::natError($mode, $ipv6 === '1')) !== null) {
-            return $this->error('nat', $error);
-        }
-        $args = [$modem, $ipv6, $nat];
-        foreach (['monitor4' => FILTER_FLAG_IPV4, 'monitor6' => FILTER_FLAG_IPV6] as $field => $flag) {
-            $value = $field === 'monitor6' && $ipv6 === '0' ? '' : trim((string) $this->request->getPost($field));
-            if ($value !== '' && !filter_var($value, FILTER_VALIDATE_IP, $flag)) {
-                return $this->error($field, gettext('Enter an IP address for this address family.'));
-            }
-            $args[] = $value ?: 'auto';
-        }
-        $description = trim((string) $this->request->getPost('description'));
-        if ($description !== '' && !preg_match(ManagedWan::INTERFACE_DESCRIPTION_PATTERN, $description)) {
-            return $this->error('description', gettext('Start with a letter and use up to 29 letters, numbers, or underscores.'));
-        }
-        $args[] = $description ?: '-';
-        return $this->saveWan('create', $args, $modem);
+        return $this->saveWan('create');
     }
 
     public function updateAction(): array
     {
+        return $this->saveWan('edit');
+    }
+
+    private function saveWan(string $action): array
+    {
         if (!$this->request->isPost()) {
             return ['status' => 'failed'];
         }
+        $creating = $action === 'create';
+        $modem = trim((string) $this->request->getPost('modem'));
         $ipv6 = (string) $this->request->getPost('ipv6');
         $nat = (string) $this->request->getPost('nat');
+        if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));
+        }
         if (array_diff([$ipv6, $nat], ['0', '1'])) {
             return ['status' => 'failed'];
         }
-        $id = $this->deviceId();
-        if ($id === null) {
+        if ($creating && $nat === '1') {
+            $mode = (string) Config::getInstance()->object()->nat?->outbound?->mode ?: 'automatic';
+            if (($error = ManagedWan::natError($mode, $ipv6 === '1')) !== null) {
+                return $this->error('nat', $error);
+            }
+        }
+        $firstArg = $creating ? $modem : $this->deviceId();
+        if ($firstArg === null) {
             return ['status' => 'failed'];
         }
-        $args = [$id, $ipv6, $nat];
+        $args = [$firstArg, $ipv6, $nat];
         foreach (['monitor4' => FILTER_FLAG_IPV4, 'monitor6' => FILTER_FLAG_IPV6] as $field => $flag) {
             $value = $field === 'monitor6' && $ipv6 === '0' ? '' : trim((string) $this->request->getPost($field));
             if ($value !== '' && !filter_var($value, FILTER_VALIDATE_IP, $flag)) {
@@ -167,16 +116,16 @@ class ServiceController extends ApiControllerBase
             }
             $args[] = $value ?: 'auto';
         }
-        $modem = trim((string) $this->request->getPost('modem'));
-        if (!filter_var($modem, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            return $this->error('modem', gettext('Enter the modem’s LAN IPv4 address.'));
+        if ($creating) {
+            $description = trim((string) $this->request->getPost('description'));
+            if ($description !== '' && !preg_match(ManagedWan::INTERFACE_DESCRIPTION_PATTERN, $description)) {
+                return $this->error('description', gettext('Start with a letter and use up to 29 letters, numbers, or underscores.'));
+            }
+            $args[] = $description ?: '-';
+        } else {
+            $args[] = $modem;
         }
-        $args[] = $modem;
-        return $this->saveWan('edit', $args, $modem);
-    }
 
-    private function saveWan(string $action, array $args, string $modem): array
-    {
         $inner = ManagedWan::DEFAULT_INNER;
         if ($this->request->getPost('tunnelMode') === 'manual') {
             try {
