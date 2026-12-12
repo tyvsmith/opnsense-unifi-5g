@@ -1,25 +1,31 @@
 # Signed package feed
 
-The feed carries stable `os-u5g-wan` packages. It has been tested on OPNsense
-Community Edition 26.7 on amd64.
+The feed carries stable `os-u5g-wan` packages for OPNsense 26.7 (amd64).
 
 ## Install or switch to the feed
 
-Follow the [signed feed setup](../README.md#signed-package-feed). The
+Follow the [signed feed setup](../README.md#install). The
 [public key in source control](../keys/u5g-wan.pub) is also available for
 comparison.
 
-For an existing installation, the one-command installer can upgrade the
-plugin. If you use the step-by-step setup, run
-`pkg upgrade -r u5g-wan os-u5g-wan` in place of the install command.
-If you're already on the current stable version, leave it installed until a
-newer compatible version is available.
+After refreshing the feed, you can also install from
+**System → Firmware → Plugins** with **Show community plugins** enabled.
 
-Check `pkg info os-u5g-wan` after updating, then check both WAN gateways. Before
-upgrading OPNsense beyond 26.7, remove the feed config until a compatible
-catalog is available. Removing `/usr/local/etc/pkg/repos/u5g-wan.conf` leaves
-the installed plugin in place. Use the previous compatible release package if
-you need to [roll back](../README.md#upgrade-roll-back-or-remove).
+## Update or roll back
+
+Export the OPNsense configuration and keep the previous compatible release
+package before updating. For an existing feed installation, run
+`pkg upgrade -r u5g-wan os-u5g-wan`. Check the version with
+`pkg info os-u5g-wan` and verify the 5G gateways and client traffic.
+
+Before upgrading OPNsense beyond 26.7, remove
+`/usr/local/etc/pkg/repos/u5g-wan.conf` until a compatible catalog is available.
+The installed plugin stays in place.
+
+To roll back, reinstall the previous compatible package with `pkg add -f`.
+If the upgrade changed configuration, restore
+the pre-upgrade backup under **System → Configuration → Backups**. Recheck
+the 5G gateways and client traffic.
 
 ## Publish a release
 
