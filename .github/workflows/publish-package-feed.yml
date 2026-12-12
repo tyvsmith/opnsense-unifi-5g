@@ -26,6 +26,9 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
@@ -49,11 +52,10 @@ jobs:
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         env:
           PKG_REPO_PRIVATE_KEY: ${{ secrets.PKG_REPO_PRIVATE_KEY }}
-          PKG_REPO_PUBLIC_KEY_SHA256: ${{ vars.PKG_REPO_PUBLIC_KEY_SHA256 }}
         with:
           release: '15.1'
           arch: x86_64
-          envs: RELEASE_TAG PKG_REPO_PRIVATE_KEY PKG_REPO_PUBLIC_KEY_SHA256
+          envs: RELEASE_TAG PKG_REPO_PRIVATE_KEY
           disable-cache: true
           prepare: pkg -N >/dev/null 2>&1 || /usr/sbin/pkg bootstrap -y
           run: |
@@ -69,20 +71,23 @@ jobs:
             printf '%s\n' "$annotations" | grep -Fx 'product_arch=amd64'
 
             : "${PKG_REPO_PRIVATE_KEY:?Set the package-feed signing secret}"
-            : "${PKG_REPO_PUBLIC_KEY_SHA256:?Set the package-feed public key digest}"
             umask 077
             temporary=$(mktemp -d)
             trap 'rm -rf "$temporary"' EXIT
             printf '%s\n' "$PKG_REPO_PRIVATE_KEY" > "$temporary/repo.key"
             unset PKG_REPO_PRIVATE_KEY
             openssl rsa -in "$temporary/repo.key" -passin pass: -pubout -out "$temporary/repo.pub"
-            test "$(sha256 -q "$temporary/repo.pub")" = "$PKG_REPO_PUBLIC_KEY_SHA256"
+            public_key="$PWD/keys/u5g-wan.pub"
+            if ! cmp -s "$temporary/repo.pub" "$public_key"; then
+              echo "The signing secret does not match keys/u5g-wan.pub" >&2
+              exit 1
+            fi
 
             umask 022
             catalog="$PWD/site/pkg/$series/$abi"
             mkdir -p "$catalog/All"
             install -m 644 "$package" "$catalog/All/"
-            install -m 644 "$temporary/repo.pub" site/pkg/u5g-wan.pub
+            install -m 644 "$public_key" site/pkg/u5g-wan.pub
             pkg repo "$catalog" "rsa:$temporary/repo.key"
             rm -f "$temporary/repo.key"
 
@@ -92,7 +97,7 @@ jobs:
             u5g-wan: {
               url: "file://$catalog",
               signature_type: "pubkey",
-              pubkey: "$temporary/repo.pub",
+              pubkey: "$public_key",
               enabled: yes
             }
             EOF

@@ -7,8 +7,9 @@ when the feed is unavailable or you need an older package.
 ## Install or switch to the feed
 
 1. Download `u5g-wan.conf` and `u5g-wan.pub` from the links in the GitHub
-   release notes. Verify `sha256 -q u5g-wan.pub` against the signing
-   fingerprint in those notes.
+   release notes. Compare the public key with the
+   [copy in source control](../keys/u5g-wan.pub), or verify
+   `sha256 -q u5g-wan.pub` against the fingerprint in the release notes.
 2. From an OPNsense root shell in the download directory, run:
 
    ```sh
@@ -32,22 +33,19 @@ you need to [roll back](../README.md#upgrade-roll-back-or-remove).
 ## Publish a release
 
 1. Enable **GitHub Actions** as the Pages source in **Settings → Pages**.
-2. Create the `package-feed` Actions environment and restrict it to `main`.
-   Generate and back up a dedicated RSA signing key outside the repository:
-
-   ```sh
-   umask 077
-   openssl genrsa -out u5g-wan.key 4096
-   openssl rsa -in u5g-wan.key -pubout -out u5g-wan.pub
-   openssl dgst -sha256 u5g-wan.pub
-   ```
-
-   Store the private PEM in the `PKG_REPO_PRIVATE_KEY` environment secret and
-   the public PEM’s SHA-256 hex digest in the
-   `PKG_REPO_PUBLIC_KEY_SHA256` environment variable.
+2. Restrict the `package-feed` Actions environment to the `main` branch.
+   Set its `PKG_REPO_PRIVATE_KEY` secret to the private PEM that matches
+   `keys/u5g-wan.pub`. Keep the private key backup outside the repository.
 3. Publish the stable release with its `.pkg` and `SHA256SUMS`, then run
    **Publish package feed** from `main` with that release tag. The workflow
    stages the package and signed catalog for GitHub Pages.
 4. Check a clean install and an update from a manually installed release on
    OPNsense using the public feed. Then add links to `pkg/u5g-wan.conf` and
    `pkg/u5g-wan.pub` and the signing fingerprint to the release notes.
+
+## Rotate the signing key
+
+Generate a new RSA key pair and announce the new public key and fingerprint
+before switching. Update `keys/u5g-wan.pub` and the environment secret
+together. Users must install the new public key before refreshing the
+re-signed catalog.
