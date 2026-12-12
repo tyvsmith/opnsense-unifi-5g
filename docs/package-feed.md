@@ -1,7 +1,7 @@
 # Signed package feed
 
-The feed carries stable `os-u5g-wan` packages for OPNsense Community Edition
-26.7 on amd64.
+The feed carries stable `os-u5g-wan` packages. It has been tested on OPNsense
+Community Edition 26.7 on amd64.
 
 ## Install or switch to the feed
 
@@ -33,6 +33,9 @@ you need to [roll back](../README.md#upgrade-roll-back-or-remove).
 4. Check a clean install and an update from an earlier release on
    OPNsense using the public feed. Then add links to `pkg/u5g-wan.conf` and
    `pkg/u5g-wan.pub` and the signing fingerprint to the release notes.
+
+If the published repository config changes, update its SHA-256 digest in
+`scripts/install.sh`.
 
 ## Rotate the signing key
 
